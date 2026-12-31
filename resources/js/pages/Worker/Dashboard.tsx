@@ -1,8 +1,11 @@
+import { Form, Link } from '@inertiajs/react';
+
 import { AppShell } from '@/layouts/AppShell';
 import type { SexWorkerProfile, VerificationStatus, WorkerAvailability } from '@/types/mpoko';
 
 interface Props {
     profile: SexWorkerProfile;
+    fakeVerificationUrl?: string | null;
 }
 
 const verificationBadge: Record<VerificationStatus, { label: string; className: string }> = {
@@ -11,7 +14,7 @@ const verificationBadge: Record<VerificationStatus, { label: string; className: 
         className: 'border-amber-500/30 bg-amber-500/10 text-amber-200',
     },
     pending: {
-        label: 'Verification Pending',
+        label: 'Pending',
         className: 'border-sky-500/30 bg-sky-500/10 text-sky-200',
     },
     verified: {
@@ -43,10 +46,35 @@ const availabilityBadge: Record<WorkerAvailability, { label: string; className: 
     },
 };
 
-export default function Dashboard({ profile }: Props) {
-    const verification = verificationBadge[profile.verification_status];
+function formatVerifiedDate(isoDate: string | null): string | null {
+    if (!isoDate) {
+        return null;
+    }
+
+    const parsed = new Date(isoDate);
+    if (Number.isNaN(parsed.getTime())) {
+        return null;
+    }
+
+    return parsed.toLocaleDateString('en-KE', {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+        timeZone: 'UTC',
+    });
+}
+
+export default function Dashboard({ profile, fakeVerificationUrl }: Props) {
+    const isUnderageLocked = profile.verification_locked_underage;
+    const verification = isUnderageLocked
+        ? {
+              label: 'Locked (Under 18)',
+              className: 'border-rose-500/40 bg-rose-500/15 text-rose-200',
+          }
+        : verificationBadge[profile.verification_status];
     const availability = availabilityBadge[profile.availability];
     const isVerified = profile.verification_status === 'verified';
+    const verifiedDate = formatVerifiedDate(profile.verified_at);
 
     return (
         <AppShell title="Sex Worker Dashboard">
@@ -58,7 +86,97 @@ export default function Dashboard({ profile }: Props) {
                     </span>
                 </div>
 
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800 pt-3">
+                <div className="mt-3 space-y-3 text-xs leading-5 text-zinc-300">
+                    {profile.verification_status === 'unverified' && !isUnderageLocked && (
+                        <>
+                            <p className="text-zinc-400">
+                                Complete automated 18+ identity Verification before going Online to appear in nearby
+                                Scans. Mpoko never stores your government ID photos or ID number.
+                            </p>
+                            <Form action="/worker/verification" method="post">
+                                {({ processing }) => (
+                                    <button
+                                        type="submit"
+                                        disabled={processing}
+                                        className="w-full rounded-xl bg-rose-500 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-rose-400 disabled:opacity-60"
+                                    >
+                                        {processing ? 'Starting Verification...' : 'Start Verification'}
+                                    </button>
+                                )}
+                            </Form>
+                        </>
+                    )}
+
+                    {profile.verification_status === 'pending' && !isUnderageLocked && (
+                        <div className="space-y-2.5 rounded-xl border border-sky-500/20 bg-sky-500/10 p-3 text-sky-100">
+                            <p className="font-medium">Verification in progress</p>
+                            <p className="text-sky-200/80">
+                                Your Verification check has started. Once the result is received, your status here will
+                                update automatically.
+                            </p>
+                            {fakeVerificationUrl && (
+                                <Link
+                                    href={fakeVerificationUrl}
+                                    className="inline-flex w-full items-center justify-center rounded-lg bg-sky-500 px-3 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-sky-400"
+                                >
+                                    Continue Local Verification
+                                </Link>
+                            )}
+                        </div>
+                    )}
+
+                    {profile.verification_status === 'needs_review' && !isUnderageLocked && (
+                        <div className="space-y-1 rounded-xl border border-orange-500/20 bg-orange-500/10 p-3 text-orange-100">
+                            <p className="font-medium">Under manual review</p>
+                            <p className="text-orange-200/80">
+                                Your Verification result could not be decided automatically and is currently under
+                                manual review. Check back shortly.
+                            </p>
+                        </div>
+                    )}
+
+                    {profile.verification_status === 'rejected' && !isUnderageLocked && (
+                        <div className="space-y-3 rounded-xl border border-rose-500/20 bg-rose-500/10 p-3 text-rose-100">
+                            <div className="space-y-1">
+                                <p className="font-medium">Verification was not completed</p>
+                                <p className="text-rose-200/80">
+                                    Your previous attempt could not be confirmed (for example, due to a blurry ID photo
+                                    or low lighting). You can start a new Verification check.
+                                </p>
+                            </div>
+                            <Form action="/worker/verification" method="post">
+                                {({ processing }) => (
+                                    <button
+                                        type="submit"
+                                        disabled={processing}
+                                        className="w-full rounded-xl bg-rose-500 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-rose-400 disabled:opacity-60"
+                                    >
+                                        {processing ? 'Starting Verification...' : 'Retry Verification'}
+                                    </button>
+                                )}
+                            </Form>
+                        </div>
+                    )}
+
+                    {isUnderageLocked && (
+                        <div className="space-y-1 rounded-xl border border-rose-500/30 bg-rose-500/15 p-3 text-rose-100">
+                            <p className="font-medium">Verification permanently locked</p>
+                            <p className="text-rose-200/85">
+                                Verification could not confirm that you meet Mpoko&apos;s strict 18+ age requirement.
+                                This Sex Worker account is permanently locked from Verification and cannot go Online.
+                            </p>
+                        </div>
+                    )}
+
+                    {isVerified && (
+                        <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/20 bg-emerald-500/10 px-3 py-2.5 text-emerald-100">
+                            <span className="font-medium">Identity and 18+ Verification passed</span>
+                            {verifiedDate && <span className="text-[11px] text-emerald-200/80">{verifiedDate}</span>}
+                        </div>
+                    )}
+                </div>
+
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800 pt-3">
                     <span className="text-xs font-medium tracking-wide text-zinc-400 uppercase">
                         Worker Availability
                     </span>
@@ -66,12 +184,6 @@ export default function Dashboard({ profile }: Props) {
                         {availability.label}
                     </span>
                 </div>
-
-                {!isVerified && (
-                    <p className="mt-3 text-xs leading-5 text-zinc-400">
-                        Complete identity Verification before going Online to appear in nearby Scans.
-                    </p>
-                )}
             </section>
 
             <section className="rounded-2xl border border-zinc-800/80 bg-zinc-900/60 p-4">

@@ -5,12 +5,16 @@ import (
 
 	"go.laravel.com/auth"
 	"go.laravel.com/config"
+	"go.laravel.com/middleware"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
+	"app/handlers/fakeverifications"
 	"app/handlers/registrations"
 	"app/handlers/scans"
 	"app/handlers/sessions"
+	"app/handlers/verifications"
+	"app/handlers/verificationwebhooks"
 	"app/handlers/welcome"
 	"app/handlers/workerdashboard"
 	"app/models"
@@ -19,6 +23,10 @@ import (
 
 func Web(route *routing.Router, cfg *config.Config) {
 	route.Get("/", welcome.Show).Name("home")
+
+	route.Post("/webhooks/verification", verificationwebhooks.Store).
+		Name("webhooks.verification.store").
+		Without(middleware.ValidateCSRFToken{})
 
 	guest := route.Middleware(authguard.RedirectIfAuthenticated{})
 	guest.Get("/register", registrations.Create).Name("register")
@@ -31,6 +39,9 @@ func Web(route *routing.Router, cfg *config.Config) {
 
 	worker := authenticated.Middleware(authguard.RequireRole(models.RoleSexWorker))
 	worker.Get("/worker", workerdashboard.Show).Name("worker.dashboard")
+	worker.Post("/worker/verification", verifications.Store).Name("worker.verification.store")
+	worker.Get("/worker/verification/fake", fakeverifications.Show).Name("worker.verification.fake.show")
+	worker.Post("/worker/verification/fake", fakeverifications.Store).Name("worker.verification.fake.store")
 
 	enjoyer := authenticated.Middleware(authguard.RequireRole(models.RoleSexEnjoyer))
 	enjoyer.Get("/scan", scans.Index).Name("scan.index")
