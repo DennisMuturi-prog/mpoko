@@ -33,6 +33,7 @@ type Conversation struct {
 	Enjoyer  *User     `json:"enjoyer,omitzero" model:"belongs_to"`
 	ClosedBy *User     `json:"closed_by,omitzero" model:"belongs_to"`
 	Messages []Message `json:"messages,omitzero" model:"has_many"`
+	LinkUps  []LinkUp  `json:"link_ups,omitzero" model:"has_many"`
 }
 
 func (c Conversation) IsParticipant(userID int64) bool {

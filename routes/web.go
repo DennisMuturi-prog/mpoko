@@ -17,6 +17,13 @@ import (
 	"app/handlers/gallerycovers"
 	"app/handlers/galleryorders"
 	"app/handlers/galleryphotos"
+	"app/handlers/linkuparrivals"
+	"app/handlers/linkupcancellations"
+	"app/handlers/linkupcompletions"
+	"app/handlers/linkupconfirmations"
+	"app/handlers/linkupdeclines"
+	"app/handlers/linkupenroute"
+	"app/handlers/linkups"
 	"app/handlers/pokeacceptances"
 	"app/handlers/pokedeclines"
 	"app/handlers/pokes"
@@ -56,6 +63,14 @@ func Web(route *routing.Router, cfg *config.Config) {
 	authenticated.Get("/conversations/{conversation}", conversations.Show).Name("conversations.show")
 	authenticated.Post("/conversations/{conversation}/messages", conversationmessages.Store).Name("conversations.messages.store")
 	authenticated.Post("/conversations/{conversation}/close", conversationclosures.Store).Name("conversations.close")
+	authenticated.Post("/conversations/{conversation}/link-ups", linkups.Store).Name("conversations.linkups.store")
+	authenticated.Delete("/link-ups/{linkup}", linkups.Destroy).Name("linkups.destroy")
+	authenticated.Post("/link-ups/{linkup}/confirmation", linkupconfirmations.Store).Name("linkups.confirm")
+	authenticated.Post("/link-ups/{linkup}/decline", linkupdeclines.Store).Name("linkups.decline")
+	authenticated.Post("/link-ups/{linkup}/en-route", linkupenroute.Store).Name("linkups.enroute")
+	authenticated.Post("/link-ups/{linkup}/arrival", linkuparrivals.Store).Name("linkups.arrive")
+	authenticated.Post("/link-ups/{linkup}/completion", linkupcompletions.Store).Name("linkups.complete")
+	authenticated.Post("/link-ups/{linkup}/cancellation", linkupcancellations.Store).Name("linkups.cancel")
 
 	worker := authenticated.Middleware(authguard.RequireRole(models.RoleSexWorker))
 	worker.Get("/worker", workerdashboard.Show).Name("worker.dashboard")

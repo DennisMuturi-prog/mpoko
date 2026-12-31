@@ -197,6 +197,7 @@ export interface ConversationCounterpart {
 
 export interface ConversationPokeContext {
     id: number;
+    service_id: number | null;
     service_name: string | null;
     note: string;
     created_at: string;
@@ -204,13 +205,55 @@ export interface ConversationPokeContext {
 
 export interface ConversationDetail {
     id: number;
+    worker_id: number;
+    enjoyer_id: number;
     status: ConversationStatus;
     closed_by_id: number | null;
     closed_at: string | null;
+    grace_closes_at: string | null;
     created_at: string;
     updated_at: string;
     counterpart: ConversationCounterpart;
     poke: ConversationPokeContext;
+}
+
+export type LinkUpStatus =
+    | 'proposed'
+    | 'confirmed'
+    | 'en_route'
+    | 'arrived'
+    | 'completed'
+    | 'declined'
+    | 'withdrawn'
+    | 'cancelled';
+
+export interface LinkUpItem {
+    id: number;
+    conversation_id: number;
+    proposer_id: number;
+    worker_id: number;
+    enjoyer_id: number;
+    service_id: number;
+    service_name: string;
+    agreed_rate_kes: number;
+    meeting_note: string;
+    status: LinkUpStatus;
+    cancelled_by_id: number | null;
+    cancelled_while_en_route: boolean;
+    confirmed_at: string | null;
+    en_route_at: string | null;
+    arrived_at: string | null;
+    completed_at: string | null;
+    cancelled_at: string | null;
+    created_at: string;
+    updated_at: string;
+}
+
+export interface LinkUpServiceOption {
+    id: number;
+    name: string;
+    slug: string;
+    listed_rate_kes: number | null;
 }
 
 export interface MessageItem {
@@ -259,4 +302,9 @@ export interface ConversationClosedPayload {
     status: ConversationStatus;
     closed_by_id: number | null;
     closed_at: string | null;
+}
+
+export interface LinkUpUpdatedPayload extends LinkUpItem {
+    worker_availability: WorkerAvailability;
+    conversation_grace_closes_at: string | null;
 }

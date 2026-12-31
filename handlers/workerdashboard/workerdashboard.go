@@ -63,6 +63,21 @@ func Show(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	var activeLinkUpConversationID *int64
+	if profile.Availability == models.AvailabilityBusy {
+		activeLinkUp, err := model.Query[models.LinkUp]().
+			WhereEq("worker_id", user.ID).
+			WhereIn("status", models.ActiveLinkUpStatuses).
+			OrderByDesc("id").
+			First(r)
+		if err == nil {
+			convID := activeLinkUp.ConversationID
+			activeLinkUpConversationID = &convID
+		} else if !db.IsNotFound(err) {
+			return web.Fail(err)
+		}
+	}
+
 	svc := services.From(r)
 	props := inertia.Props{
 		"profile": profile,
@@ -72,8 +87,9 @@ func Show(r *web.Request) *web.Response {
 			EnabledServicesCount: enabledServicesCount,
 			GalleryPhotosCount:   galleryPhotosCount,
 		},
-		"readiness":                readiness,
-		"heartbeatIntervalSeconds": int(svc.OnlineHeartbeatInterval.Seconds()),
+		"readiness":                  readiness,
+		"heartbeatIntervalSeconds":   int(svc.OnlineHeartbeatInterval.Seconds()),
+		"activeLinkUpConversationId": activeLinkUpConversationID,
 	}
 
 	if _, isFake := svc.Verification.(*verification.FakeProvider); isFake &&

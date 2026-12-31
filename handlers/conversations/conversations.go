@@ -34,20 +34,53 @@ type CounterpartSummary struct {
 
 type PokeContext struct {
 	ID          int64     `json:"id"`
+	ServiceID   *int64    `json:"service_id"`
 	ServiceName *string   `json:"service_name"`
 	Note        string    `json:"note"`
 	CreatedAt   time.Time `json:"created_at"`
 }
 
 type ConversationDetail struct {
-	ID          int64                     `json:"id"`
-	Status      models.ConversationStatus `json:"status"`
-	ClosedByID  *int64                    `json:"closed_by_id"`
-	ClosedAt    *time.Time                `json:"closed_at"`
-	CreatedAt   time.Time                 `json:"created_at"`
-	UpdatedAt   time.Time                 `json:"updated_at"`
-	Counterpart CounterpartSummary        `json:"counterpart"`
-	Poke        PokeContext               `json:"poke"`
+	ID            int64                     `json:"id"`
+	WorkerID      int64                     `json:"worker_id"`
+	EnjoyerID     int64                     `json:"enjoyer_id"`
+	Status        models.ConversationStatus `json:"status"`
+	ClosedByID    *int64                    `json:"closed_by_id"`
+	ClosedAt      *time.Time                `json:"closed_at"`
+	GraceClosesAt *time.Time                `json:"grace_closes_at"`
+	CreatedAt     time.Time                 `json:"created_at"`
+	UpdatedAt     time.Time                 `json:"updated_at"`
+	Counterpart   CounterpartSummary        `json:"counterpart"`
+	Poke          PokeContext               `json:"poke"`
+}
+
+type LinkUpItem struct {
+	ID                    int64               `json:"id"`
+	ConversationID        int64               `json:"conversation_id"`
+	ProposerID            int64               `json:"proposer_id"`
+	WorkerID              int64               `json:"worker_id"`
+	EnjoyerID             int64               `json:"enjoyer_id"`
+	ServiceID             int64               `json:"service_id"`
+	ServiceName           string              `json:"service_name"`
+	AgreedRateKES         int                 `json:"agreed_rate_kes"`
+	MeetingNote           string              `json:"meeting_note"`
+	Status                models.LinkUpStatus `json:"status"`
+	CancelledByID         *int64              `json:"cancelled_by_id"`
+	CancelledWhileEnRoute bool                `json:"cancelled_while_en_route"`
+	ConfirmedAt           *time.Time          `json:"confirmed_at"`
+	EnRouteAt             *time.Time          `json:"en_route_at"`
+	ArrivedAt             *time.Time          `json:"arrived_at"`
+	CompletedAt           *time.Time          `json:"completed_at"`
+	CancelledAt           *time.Time          `json:"cancelled_at"`
+	CreatedAt             time.Time           `json:"created_at"`
+	UpdatedAt             time.Time           `json:"updated_at"`
+}
+
+type LinkUpServiceOption struct {
+	ID            int64  `json:"id"`
+	Name          string `json:"name"`
+	Slug          string `json:"slug"`
+	ListedRateKES *int   `json:"listed_rate_kes"`
 }
 
 type MessageItem struct {
@@ -82,9 +115,39 @@ type messageRow struct {
 
 type pokeContextRow struct {
 	ID          int64     `db:"id"`
+	ServiceID   *int64    `db:"service_id"`
 	ServiceName *string   `db:"service_name"`
 	Note        string    `db:"note"`
 	CreatedAt   time.Time `db:"created_at"`
+}
+
+type linkUpRow struct {
+	ID                    int64               `db:"id"`
+	ConversationID        int64               `db:"conversation_id"`
+	ProposerID            int64               `db:"proposer_id"`
+	WorkerID              int64               `db:"worker_id"`
+	EnjoyerID             int64               `db:"enjoyer_id"`
+	ServiceID             int64               `db:"service_id"`
+	ServiceName           string              `db:"service_name"`
+	AgreedRateKES         int                 `db:"agreed_rate_kes"`
+	MeetingNote           string              `db:"meeting_note"`
+	Status                models.LinkUpStatus `db:"status"`
+	CancelledByID         *int64              `db:"cancelled_by_id"`
+	CancelledWhileEnRoute bool                `db:"cancelled_while_en_route"`
+	ConfirmedAt           *time.Time          `db:"confirmed_at"`
+	EnRouteAt             *time.Time          `db:"en_route_at"`
+	ArrivedAt             *time.Time          `db:"arrived_at"`
+	CompletedAt           *time.Time          `db:"completed_at"`
+	CancelledAt           *time.Time          `db:"cancelled_at"`
+	CreatedAt             time.Time           `db:"created_at"`
+	UpdatedAt             time.Time           `db:"updated_at"`
+}
+
+type serviceOptionRow struct {
+	ID            int64  `db:"id"`
+	Name          string `db:"name"`
+	Slug          string `db:"slug"`
+	ListedRateKES *int   `db:"listed_rate_kes"`
 }
 
 func Index(r *web.Request) *web.Response {
@@ -221,6 +284,7 @@ func Show(r *web.Request) *web.Response {
 		LeftJoin("services as s", "s.id", "=", "p.service_id").
 		Select(
 			"p.id as id",
+			"p.service_id as service_id",
 			"s.name as service_name",
 			"p.note as note",
 			"p.created_at as created_at",
@@ -260,14 +324,124 @@ func Show(r *web.Request) *web.Response {
 		})
 	}
 
+	linkUpRows, err := db.Table("link_ups as l").
+		Join("services as s", "s.id", "=", "l.service_id").
+		Select(
+			"l.id as id",
+			"l.conversation_id as conversation_id",
+			"l.proposer_id as proposer_id",
+			"l.worker_id as worker_id",
+			"l.enjoyer_id as enjoyer_id",
+			"l.service_id as service_id",
+			"s.name as service_name",
+			"l.agreed_rate_kes as agreed_rate_kes",
+			"l.meeting_note as meeting_note",
+			"l.status as status",
+			"l.cancelled_by_id as cancelled_by_id",
+			"l.cancelled_while_en_route as cancelled_while_en_route",
+			"l.confirmed_at as confirmed_at",
+			"l.en_route_at as en_route_at",
+			"l.arrived_at as arrived_at",
+			"l.completed_at as completed_at",
+			"l.cancelled_at as cancelled_at",
+			"l.created_at as created_at",
+			"l.updated_at as updated_at",
+		).
+		WhereEq("l.conversation_id", conv.ID).
+		OrderByDesc("l.id").
+		Get[linkUpRow](r)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	linkUps := make([]LinkUpItem, 0, len(linkUpRows))
+	var activeOrLatestLinkUp *LinkUpItem
+	var hasActiveLinkUp bool
+	for _, row := range linkUpRows {
+		item := LinkUpItem{
+			ID:                    row.ID,
+			ConversationID:        row.ConversationID,
+			ProposerID:            row.ProposerID,
+			WorkerID:              row.WorkerID,
+			EnjoyerID:             row.EnjoyerID,
+			ServiceID:             row.ServiceID,
+			ServiceName:           row.ServiceName,
+			AgreedRateKES:         row.AgreedRateKES,
+			MeetingNote:           row.MeetingNote,
+			Status:                row.Status,
+			CancelledByID:         row.CancelledByID,
+			CancelledWhileEnRoute: row.CancelledWhileEnRoute,
+			ConfirmedAt:           row.ConfirmedAt,
+			EnRouteAt:             row.EnRouteAt,
+			ArrivedAt:             row.ArrivedAt,
+			CompletedAt:           row.CompletedAt,
+			CancelledAt:           row.CancelledAt,
+			CreatedAt:             row.CreatedAt,
+			UpdatedAt:             row.UpdatedAt,
+		}
+		linkUps = append(linkUps, item)
+
+		if item.Status == models.LinkUpConfirmed || item.Status == models.LinkUpEnRoute || item.Status == models.LinkUpArrived {
+			hasActiveLinkUp = true
+			copyItem := item
+			activeOrLatestLinkUp = &copyItem
+		}
+	}
+	if activeOrLatestLinkUp == nil {
+		for _, item := range linkUps {
+			if item.Status == models.LinkUpProposed {
+				copyItem := item
+				activeOrLatestLinkUp = &copyItem
+				break
+			}
+		}
+	}
+	if activeOrLatestLinkUp == nil && len(linkUps) > 0 {
+		copyItem := linkUps[0]
+		activeOrLatestLinkUp = &copyItem
+	}
+
+	serviceRows, err := db.Select[serviceOptionRow](r, `
+		select
+			s.id as id,
+			s.name as name,
+			s.slug as slug,
+			ws.rate_kes as listed_rate_kes
+		from services as s
+		left join sex_worker_profiles as swp on swp.user_id = ?
+		left join worker_services as ws
+			on ws.sex_worker_profile_id = swp.id
+			and ws.service_id = s.id
+			and ws.active = true
+			and ws.rate_kes > 0
+		where s.active = true
+		order by s.sort_order asc, s.id asc
+	`, conv.WorkerID)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	serviceOptions := make([]LinkUpServiceOption, 0, len(serviceRows))
+	for _, row := range serviceRows {
+		serviceOptions = append(serviceOptions, LinkUpServiceOption{
+			ID:            row.ID,
+			Name:          row.Name,
+			Slug:          row.Slug,
+			ListedRateKES: row.ListedRateKES,
+		})
+	}
+
 	return inertia.Render("Conversations/Show", inertia.Props{
 		"conversation": ConversationDetail{
-			ID:         conv.ID,
-			Status:     conv.Status,
-			ClosedByID: conv.ClosedByID,
-			ClosedAt:   conv.ClosedAt,
-			CreatedAt:  conv.CreatedAt,
-			UpdatedAt:  conv.UpdatedAt,
+			ID:            conv.ID,
+			WorkerID:      conv.WorkerID,
+			EnjoyerID:     conv.EnjoyerID,
+			Status:        conv.Status,
+			ClosedByID:    conv.ClosedByID,
+			ClosedAt:      conv.ClosedAt,
+			GraceClosesAt: conv.GraceClosesAt,
+			CreatedAt:     conv.CreatedAt,
+			UpdatedAt:     conv.UpdatedAt,
 			Counterpart: CounterpartSummary{
 				ID:          counterpart.ID,
 				DisplayName: counterpart.DisplayName,
@@ -275,11 +449,17 @@ func Show(r *web.Request) *web.Response {
 			},
 			Poke: PokeContext{
 				ID:          pokeCtx.ID,
+				ServiceID:   pokeCtx.ServiceID,
 				ServiceName: pokeCtx.ServiceName,
 				Note:        pokeCtx.Note,
 				CreatedAt:   pokeCtx.CreatedAt,
 			},
 		},
-		"messages": messages,
+		"messages":             messages,
+		"activeOrLatestLinkUp": activeOrLatestLinkUp,
+		"linkUps":              linkUps,
+		"services":             serviceOptions,
+		"hasActiveLinkUp":      hasActiveLinkUp,
+		"graceClosesAt":        conv.GraceClosesAt,
 	})
 }

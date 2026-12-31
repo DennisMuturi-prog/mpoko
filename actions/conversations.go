@@ -99,6 +99,9 @@ func CloseConversation(ctx context.Context, actor *models.User, conversationID i
 	}
 
 	var conv models.Conversation
+	var closedEvt events.ConversationClosed
+	var withdrawnLinkUpEvt *events.LinkUpUpdated
+
 	err := db.Transaction(ctx, func(ctx context.Context) error {
 		var err error
 		conv, err = model.Find[models.Conversation](ctx, conversationID)
@@ -117,7 +120,36 @@ func CloseConversation(ctx context.Context, actor *models.User, conversationID i
 			return ErrConversationClosed
 		}
 
+		hasActive, err := conversationHasActiveLinkUp(ctx, conv.ID)
+		if err != nil {
+			return err
+		}
+		if hasActive {
+			return ErrConversationHasActiveLinkUp
+		}
+
 		now := date.Now(ctx).UTC()
+
+		proposedLinkUp, err := model.Query[models.LinkUp]().
+			WhereEq("conversation_id", conv.ID).
+			WhereEq("status", models.LinkUpProposed).
+			First(ctx)
+		if err == nil {
+			if err := model.Update(ctx, &proposedLinkUp, db.Values{
+				"status": models.LinkUpWithdrawn,
+			}); err != nil {
+				return fmt.Errorf("withdraw proposed link-up on conversation close: %w", err)
+			}
+
+			evt, err := loadLinkUpUpdatedEvent(ctx, proposedLinkUp)
+			if err != nil {
+				return err
+			}
+			withdrawnLinkUpEvt = &evt
+		} else if !db.IsNotFound(err) {
+			return fmt.Errorf("check proposed link-up on conversation close: %w", err)
+		}
+
 		actorID := actor.ID
 		if err := model.Update(ctx, &conv, db.Values{
 			"status":       models.ConversationClosed,
@@ -127,21 +159,28 @@ func CloseConversation(ctx context.Context, actor *models.User, conversationID i
 			return fmt.Errorf("close conversation: %w", err)
 		}
 
-		if err := event.Dispatch(ctx, events.ConversationClosed{
+		closedEvt = events.ConversationClosed{
 			ConversationID: conv.ID,
 			WorkerID:       conv.WorkerID,
 			EnjoyerID:      conv.EnjoyerID,
 			Status:         conv.Status,
 			ClosedByID:     conv.ClosedByID,
 			ClosedAt:       conv.ClosedAt,
-		}); err != nil {
-			return fmt.Errorf("dispatch conversation closed event: %w", err)
 		}
 
 		return nil
 	})
 	if err != nil {
 		return models.Conversation{}, err
+	}
+
+	if withdrawnLinkUpEvt != nil {
+		if err := event.Dispatch(ctx, *withdrawnLinkUpEvt); err != nil {
+			return conv, fmt.Errorf("dispatch withdrawn link-up event: %w", err)
+		}
+	}
+	if err := event.Dispatch(ctx, closedEvt); err != nil {
+		return conv, fmt.Errorf("dispatch conversation closed event: %w", err)
 	}
 
 	return conv, nil

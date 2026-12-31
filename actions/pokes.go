@@ -260,6 +260,12 @@ func SendPoke(ctx context.Context, enjoyer *models.User, workerUserID int64, ser
 			return fmt.Errorf("create poke: %w", err)
 		}
 
+		statsMap, err := EnjoyerLinkUpStatsFor(ctx, []int64{enjoyer.ID})
+		if err != nil {
+			return err
+		}
+		stats := statsMap[enjoyer.ID]
+
 		if err := event.Dispatch(ctx, events.PokeCreated{
 			ID:                        created.ID,
 			WorkerID:                  created.WorkerID,
@@ -267,8 +273,8 @@ func SendPoke(ctx context.Context, enjoyer *models.User, workerUserID int64, ser
 			Age:                       enjoyer.Age(now),
 			RatingAverage:             nil,
 			RatingCount:               0,
-			CompletedLinkUpsCount:     0,
-			EnRouteCancellationsCount: 0,
+			CompletedLinkUpsCount:     stats.CompletedLinkUpsCount,
+			EnRouteCancellationsCount: stats.EnRouteCancellationsCount,
 			ServiceID:                 created.ServiceID,
 			ServiceName:               serviceName,
 			Note:                      created.Note,

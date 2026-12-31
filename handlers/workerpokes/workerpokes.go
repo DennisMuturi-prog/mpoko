@@ -8,6 +8,7 @@ import (
 	"go.laravel.com/inertia"
 	"go.laravel.com/web"
 
+	"app/actions"
 	"app/models"
 )
 
@@ -31,6 +32,7 @@ type IncomingPokeItem struct {
 
 type incomingPokeRow struct {
 	ID             int64             `db:"id"`
+	EnjoyerID      int64             `db:"enjoyer_id"`
 	DisplayName    string            `db:"display_name"`
 	DateOfBirth    *time.Time        `db:"date_of_birth"`
 	ServiceID      *int64            `db:"service_id"`
@@ -53,6 +55,7 @@ func Index(r *web.Request) *web.Response {
 		LeftJoin("conversations as c", "c.poke_id", "=", "p.id").
 		Select(
 			"p.id as id",
+			"p.enjoyer_id as enjoyer_id",
 			"e.display_name as display_name",
 			"e.date_of_birth as date_of_birth",
 			"p.service_id as service_id",
@@ -72,6 +75,16 @@ func Index(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	enjoyerIDs := make([]int64, 0, len(rows))
+	for _, row := range rows {
+		enjoyerIDs = append(enjoyerIDs, row.EnjoyerID)
+	}
+
+	statsMap, err := actions.EnjoyerLinkUpStatsFor(r, enjoyerIDs)
+	if err != nil {
+		return web.Fail(err)
+	}
+
 	items := make([]IncomingPokeItem, 0, len(rows))
 	for _, row := range rows {
 		status := row.Status
@@ -84,14 +97,15 @@ func Index(r *web.Request) *web.Response {
 			age = models.AgeAt(*row.DateOfBirth, now)
 		}
 
+		stats := statsMap[row.EnjoyerID]
 		items = append(items, IncomingPokeItem{
 			ID:                        row.ID,
 			DisplayName:               row.DisplayName,
 			Age:                       age,
 			RatingAverage:             nil,
 			RatingCount:               0,
-			CompletedLinkUpsCount:     0,
-			EnRouteCancellationsCount: 0,
+			CompletedLinkUpsCount:     stats.CompletedLinkUpsCount,
+			EnRouteCancellationsCount: stats.EnRouteCancellationsCount,
 			ServiceID:                 row.ServiceID,
 			ServiceName:               row.ServiceName,
 			Note:                      row.Note,

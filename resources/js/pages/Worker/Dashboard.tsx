@@ -16,6 +16,7 @@ interface Props {
     checklist: WorkerDashboardChecklist;
     readiness: OnlineReadiness;
     heartbeatIntervalSeconds: number;
+    activeLinkUpConversationId?: number | null;
     fakeVerificationUrl?: string | null;
 }
 
@@ -135,6 +136,7 @@ export default function Dashboard({
     checklist,
     readiness,
     heartbeatIntervalSeconds,
+    activeLinkUpConversationId,
     fakeVerificationUrl,
 }: Props) {
     const page = usePage<SharedProps & { errors?: Record<string, string> }>();
@@ -320,12 +322,22 @@ export default function Dashboard({
                     )}
 
                     {profile.availability === 'busy' && (
-                        <div className="space-y-1 rounded-xl border border-rose-500/20 bg-rose-500/10 p-3 text-rose-100">
-                            <p className="font-medium">Currently Busy in an active Link-Up</p>
-                            <p className="text-rose-200/80">
-                                You are temporarily hidden from Scans until your current Link-Up finishes. Worker
-                                Availability cannot be changed manually while Busy.
-                            </p>
+                        <div className="space-y-2.5 rounded-xl border border-rose-500/20 bg-rose-500/10 p-3 text-rose-100">
+                            <div className="space-y-1">
+                                <p className="font-medium">Currently Busy in an active Link-Up</p>
+                                <p className="text-rose-200/80">
+                                    You are temporarily hidden from Scans until your current Link-Up finishes. Worker
+                                    Availability cannot be changed manually while Busy.
+                                </p>
+                            </div>
+                            {activeLinkUpConversationId && (
+                                <Link
+                                    href={`/conversations/${activeLinkUpConversationId}`}
+                                    className="inline-flex w-full items-center justify-center rounded-lg bg-rose-500 px-3 py-2 text-xs font-semibold text-white transition hover:bg-rose-400"
+                                >
+                                    Open Active Link-Up Conversation
+                                </Link>
+                            )}
                         </div>
                     )}
 

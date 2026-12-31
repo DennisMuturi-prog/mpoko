@@ -26,6 +26,8 @@ func Store(r *web.Request) *web.Response {
 			return web.Abort(http.StatusForbidden)
 		case errors.Is(err, actions.ErrConversationClosed):
 			return web.Invalid("conversation", "This Conversation is already closed.")
+		case errors.Is(err, actions.ErrConversationHasActiveLinkUp):
+			return web.Invalid("conversation", "This Conversation cannot be closed while a Link-Up is active.")
 		default:
 			return web.Fail(err)
 		}
