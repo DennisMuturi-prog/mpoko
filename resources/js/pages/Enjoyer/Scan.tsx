@@ -103,6 +103,7 @@ export default function Scan({ services, results, hasLocation, filters }: Props)
         (lat: number, lng: number, nextRadius: number, nextServiceId: string, nextMaxRate: string) => {
             setScanning(true);
             router.get('/scan', buildQueryParams(lat, lng, nextRadius, nextServiceId, nextMaxRate), {
+                only: ['results', 'hasLocation', 'filters'],
                 preserveState: true,
                 preserveScroll: true,
                 replace: true,
