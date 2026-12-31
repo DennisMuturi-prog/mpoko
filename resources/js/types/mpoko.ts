@@ -71,3 +71,60 @@ export interface WorkerDashboardChecklist {
     enabled_services_count: number;
     gallery_photos_count: number;
 }
+
+export interface OnlineReadiness {
+    ready: boolean;
+    missing: string[];
+}
+
+export interface ScanServiceSummary {
+    service_id: number;
+    name: string;
+    rate_kes: number;
+}
+
+export interface ScanResultCard {
+    worker_id: number;
+    display_name: string;
+    age: number;
+    cover_photo_url: string | null;
+    approximate_distance_km: number;
+    distance_label: string;
+    zone_lat: number;
+    zone_lng: number;
+    zone_radius_m: number;
+    min_rate_kes: number | null;
+    services: ScanServiceSummary[];
+    rating_average: number | null;
+    rating_count: number;
+}
+
+export interface ScanFilters {
+    lat: number | null;
+    lng: number | null;
+    radius_km: number;
+    service_id: number | null;
+    max_rate_kes: number | null;
+}
+
+export interface DiscoveredWorkerService {
+    service_id: number;
+    name: string;
+    slug: string;
+    rate_kes: number;
+    note: string;
+}
+
+export interface DiscoveredWorkerProfile {
+    worker_id: number;
+    display_name: string;
+    age: number;
+    bio: string;
+    availability: WorkerAvailability;
+    approximate_distance_km: number | null;
+    distance_label: string | null;
+    gallery_photos: GalleryPhoto[];
+    services: DiscoveredWorkerService[];
+    rating_average: number | null;
+    rating_count: number;
+}

@@ -9,6 +9,7 @@ import (
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
+	"app/handlers/discoveredworkers"
 	"app/handlers/fakeverifications"
 	"app/handlers/gallerycovers"
 	"app/handlers/galleryorders"
@@ -19,7 +20,9 @@ import (
 	"app/handlers/verifications"
 	"app/handlers/verificationwebhooks"
 	"app/handlers/welcome"
+	"app/handlers/workeravailability"
 	"app/handlers/workerdashboard"
+	"app/handlers/workerheartbeats"
 	"app/handlers/workerprofiles"
 	"app/handlers/workerservices"
 	"app/models"
@@ -45,6 +48,8 @@ func Web(route *routing.Router, cfg *config.Config) {
 
 	worker := authenticated.Middleware(authguard.RequireRole(models.RoleSexWorker))
 	worker.Get("/worker", workerdashboard.Show).Name("worker.dashboard")
+	worker.Put("/worker/availability", workeravailability.Update).Name("worker.availability.update")
+	worker.Post("/worker/heartbeat", workerheartbeats.Store).Name("worker.heartbeat.store")
 	worker.Get("/worker/profile", workerprofiles.Edit).Name("worker.profile.edit")
 	worker.Patch("/worker/profile", workerprofiles.Update).Name("worker.profile.update")
 	worker.Put("/worker/services", workerservices.Update).Name("worker.services.update")
@@ -58,6 +63,7 @@ func Web(route *routing.Router, cfg *config.Config) {
 
 	enjoyer := authenticated.Middleware(authguard.RequireRole(models.RoleSexEnjoyer))
 	enjoyer.Get("/scan", scans.Index).Name("scan.index")
+	enjoyer.Get("/workers/{user}", discoveredworkers.Show).Name("workers.show")
 
 	route.Fallback(func(*web.Request) *web.Response {
 		return web.Abort(http.StatusNotFound)

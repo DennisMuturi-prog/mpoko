@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"strings"
+	"time"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
@@ -10,13 +11,32 @@ import (
 	"app/support/verification"
 )
 
+const (
+	DefaultOnlineHeartbeatTimeoutMinutes  = 30
+	DefaultOnlineHeartbeatIntervalSeconds = 60
+)
+
 type Services struct {
-	Verification verification.Provider
+	Verification            verification.Provider
+	OnlineHeartbeatTimeout  time.Duration
+	OnlineHeartbeatInterval time.Duration
 }
 
 func New(env *config.Env, app *laravel.App) Services {
+	timeoutMinutes := env.Int("ONLINE_HEARTBEAT_TIMEOUT_MINUTES", DefaultOnlineHeartbeatTimeoutMinutes)
+	if timeoutMinutes <= 0 {
+		timeoutMinutes = DefaultOnlineHeartbeatTimeoutMinutes
+	}
+
+	intervalSeconds := env.Int("ONLINE_HEARTBEAT_INTERVAL_SECONDS", DefaultOnlineHeartbeatIntervalSeconds)
+	if intervalSeconds <= 0 {
+		intervalSeconds = DefaultOnlineHeartbeatIntervalSeconds
+	}
+
 	return Services{
-		Verification: buildVerificationProvider(env),
+		Verification:            buildVerificationProvider(env),
+		OnlineHeartbeatTimeout:  time.Duration(timeoutMinutes) * time.Minute,
+		OnlineHeartbeatInterval: time.Duration(intervalSeconds) * time.Second,
 	}
 }
 

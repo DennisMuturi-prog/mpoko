@@ -4,10 +4,12 @@ import (
 	"net/url"
 	"strings"
 
+	"go.laravel.com/db"
 	"go.laravel.com/inertia"
 	"go.laravel.com/model"
 	"go.laravel.com/web"
 
+	"app/actions"
 	"app/models"
 	"app/services"
 	"app/support/verification"
@@ -45,14 +47,23 @@ func Show(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	enabledServicesCount, err := model.Query[models.WorkerService]().
-		WhereEq("sex_worker_profile_id", profile.ID).
-		WhereEq("active", true).
+	enabledServicesCount, err := db.Table("worker_services as ws").
+		Join("services as s", "s.id", "=", "ws.service_id").
+		WhereEq("ws.sex_worker_profile_id", profile.ID).
+		WhereEq("ws.active", true).
+		WhereGt("ws.rate_kes", 0).
+		WhereEq("s.active", true).
 		Count(r)
 	if err != nil {
 		return web.Fail(err)
 	}
 
+	readiness, err := actions.CheckOnlineReadiness(r, user, &profile)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	svc := services.From(r)
 	props := inertia.Props{
 		"profile": profile,
 		"checklist": Checklist{
@@ -61,9 +72,11 @@ func Show(r *web.Request) *web.Response {
 			EnabledServicesCount: enabledServicesCount,
 			GalleryPhotosCount:   galleryPhotosCount,
 		},
+		"readiness":                readiness,
+		"heartbeatIntervalSeconds": int(svc.OnlineHeartbeatInterval.Seconds()),
 	}
 
-	if _, isFake := services.From(r).Verification.(*verification.FakeProvider); isFake &&
+	if _, isFake := svc.Verification.(*verification.FakeProvider); isFake &&
 		profile.VerificationStatus == models.VerificationPending &&
 		profile.VerificationProviderRef != nil {
 		props["fakeVerificationUrl"] = "/worker/verification/fake?ref=" + url.QueryEscape(*profile.VerificationProviderRef)
