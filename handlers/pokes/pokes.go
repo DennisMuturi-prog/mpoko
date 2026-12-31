@@ -1,0 +1,179 @@
+package pokes
+
+import (
+	"errors"
+	"net/http"
+	"time"
+
+	"go.laravel.com/date"
+	"go.laravel.com/db"
+	"go.laravel.com/inertia"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
+
+	"app/actions"
+	"app/models"
+)
+
+type StorePoke struct {
+	ServiceID *int64 `json:"service_id"`
+	Note      string `json:"note"`
+}
+
+func (f *StorePoke) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.ServiceID, rule.Min(1)).Label("service"),
+		rule.Field(&f.Note, rule.Max(actions.MaxPokeNoteRunes)).Label("note"),
+	)
+}
+
+type SentPokeItem struct {
+	ID                 int64                     `json:"id"`
+	WorkerID           int64                     `json:"worker_id"`
+	WorkerDisplayName  string                    `json:"worker_display_name"`
+	WorkerAvailability models.WorkerAvailability `json:"worker_availability"`
+	ServiceID          *int64                    `json:"service_id"`
+	ServiceName        *string                   `json:"service_name"`
+	Note               string                    `json:"note"`
+	Status             models.PokeStatus         `json:"status"`
+	ExpiresAt          time.Time                 `json:"expires_at"`
+	RespondedAt        *time.Time                `json:"responded_at"`
+	CreatedAt          time.Time                 `json:"created_at"`
+	ConversationID     *int64                    `json:"conversation_id"`
+}
+
+type sentPokeRow struct {
+	ID                 int64                     `db:"id"`
+	WorkerID           int64                     `db:"worker_id"`
+	WorkerDisplayName  string                    `db:"worker_display_name"`
+	WorkerAvailability models.WorkerAvailability `db:"worker_availability"`
+	ServiceID          *int64                    `db:"service_id"`
+	ServiceName        *string                   `db:"service_name"`
+	Note               string                    `db:"note"`
+	Status             models.PokeStatus         `db:"status"`
+	ExpiresAt          time.Time                 `db:"expires_at"`
+	RespondedAt        *time.Time                `db:"responded_at"`
+	CreatedAt          time.Time                 `db:"created_at"`
+	ConversationID     *int64                    `db:"conversation_id"`
+}
+
+func Index(r *web.Request) *web.Response {
+	user := models.CurrentUser(r)
+	now := date.Now(r).UTC()
+
+	rows, err := db.Table("pokes as p").
+		Join("users as w", "w.id", "=", "p.worker_id").
+		Join("sex_worker_profiles as swp", "swp.user_id", "=", "w.id").
+		LeftJoin("services as s", "s.id", "=", "p.service_id").
+		LeftJoin("conversations as c", "c.poke_id", "=", "p.id").
+		Select(
+			"p.id as id",
+			"p.worker_id as worker_id",
+			"w.display_name as worker_display_name",
+			"swp.availability as worker_availability",
+			"p.service_id as service_id",
+			"s.name as service_name",
+			"p.note as note",
+			"p.status as status",
+			"p.expires_at as expires_at",
+			"p.responded_at as responded_at",
+			"p.created_at as created_at",
+			"c.id as conversation_id",
+		).
+		WhereEq("p.enjoyer_id", user.ID).
+		OrderByDesc("p.created_at").
+		OrderByDesc("p.id").
+		Get[sentPokeRow](r)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	items := make([]SentPokeItem, 0, len(rows))
+	for _, row := range rows {
+		status := row.Status
+		if status == models.PokePending && !row.ExpiresAt.After(now) {
+			status = models.PokeExpired
+		}
+
+		items = append(items, SentPokeItem{
+			ID:                 row.ID,
+			WorkerID:           row.WorkerID,
+			WorkerDisplayName:  row.WorkerDisplayName,
+			WorkerAvailability: row.WorkerAvailability,
+			ServiceID:          row.ServiceID,
+			ServiceName:        row.ServiceName,
+			Note:               row.Note,
+			Status:             status,
+			ExpiresAt:          row.ExpiresAt,
+			RespondedAt:        row.RespondedAt,
+			CreatedAt:          row.CreatedAt,
+			ConversationID:     row.ConversationID,
+		})
+	}
+
+	return inertia.Render("Enjoyer/Pokes", inertia.Props{
+		"pokes": items,
+	})
+}
+
+func Store(r *web.Request) *web.Response {
+	workerID, err := r.PathInt("user")
+	if err != nil {
+		return web.Abort(http.StatusNotFound)
+	}
+
+	form, err := r.Validate[StorePoke]()
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	user := models.CurrentUser(r)
+	if _, err := actions.SendPoke(r, user, workerID, form.ServiceID, form.Note); err != nil {
+		switch {
+		case errors.Is(err, actions.ErrTargetWorkerNotFound):
+			return web.Abort(http.StatusNotFound)
+		case errors.Is(err, actions.ErrPokeNoteTooLong):
+			return web.Invalid("note", "Your Poke note may not exceed 200 characters.")
+		case errors.Is(err, actions.ErrTargetWorkerUnavailable):
+			return web.Invalid("poke", "This Sex Worker is not currently Online and cannot receive new Pokes.")
+		case errors.Is(err, actions.ErrInvalidWorkerService):
+			return web.Invalid("service_id", "Please choose an active Service offered by this Sex Worker.")
+		case errors.Is(err, actions.ErrDuplicatePendingPoke):
+			return web.Invalid("poke", "You already have a pending Poke with this Sex Worker.")
+		case errors.Is(err, actions.ErrOpenConversationExists):
+			return web.Invalid("poke", "You already have an open Conversation with this Sex Worker.")
+		case errors.Is(err, actions.ErrPokeDeclineCooldown):
+			return web.Invalid("poke", "Your previous Poke was declined. Please wait 24 hours before sending another Poke.")
+		default:
+			return web.Fail(err)
+		}
+	}
+
+	return web.RedirectRoute("enjoyer.pokes.index").With("status", "Poke sent! You will be notified when they respond.")
+}
+
+func Destroy(r *web.Request) *web.Response {
+	pokeID, err := r.PathInt("poke")
+	if err != nil {
+		return web.Abort(http.StatusNotFound)
+	}
+
+	user := models.CurrentUser(r)
+	if _, err := actions.WithdrawPoke(r, user, pokeID); err != nil {
+		switch {
+		case errors.Is(err, actions.ErrPokeNotFound):
+			return web.Abort(http.StatusNotFound)
+		case errors.Is(err, actions.ErrPokeForbidden):
+			return web.Abort(http.StatusForbidden)
+		case errors.Is(err, actions.ErrPokeExpired):
+			return web.Invalid("poke", "That Poke has already expired.")
+		case errors.Is(err, actions.ErrPokeNotPending):
+			return web.Invalid("poke", "That Poke is no longer pending.")
+		default:
+			return web.Fail(err)
+		}
+	}
+
+	return web.RedirectRoute("enjoyer.pokes.index").With("status", "Poke withdrawn.")
+}

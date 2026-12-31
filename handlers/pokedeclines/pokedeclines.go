@@ -1,0 +1,34 @@
+package pokedeclines
+
+import (
+	"errors"
+	"net/http"
+
+	"go.laravel.com/web"
+
+	"app/actions"
+	"app/models"
+)
+
+func Store(r *web.Request) *web.Response {
+	pokeID, err := r.PathInt("poke")
+	if err != nil {
+		return web.Abort(http.StatusNotFound)
+	}
+
+	user := models.CurrentUser(r)
+	if _, err := actions.DeclinePoke(r, user, pokeID); err != nil {
+		switch {
+		case errors.Is(err, actions.ErrPokeNotFound):
+			return web.Abort(http.StatusNotFound)
+		case errors.Is(err, actions.ErrPokeForbidden):
+			return web.Abort(http.StatusForbidden)
+		case errors.Is(err, actions.ErrPokeNotPending):
+			return web.Invalid("poke", "This Poke is no longer pending.")
+		default:
+			return web.Fail(err)
+		}
+	}
+
+	return web.RedirectRoute("worker.pokes.index").With("status", "Poke declined.")
+}

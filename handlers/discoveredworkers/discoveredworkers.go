@@ -178,6 +178,12 @@ func Show(r *web.Request) *web.Response {
 		age = max(0, now.Year()-*profile.VerifiedBirthYear)
 	}
 
+	enjoyer := models.CurrentUser(r)
+	pokeEligibility, err := actions.CheckPokeEligibility(r, enjoyer.ID, target.ID, profile.Availability)
+	if err != nil {
+		return web.Fail(err)
+	}
+
 	return inertia.Render("Enjoyer/WorkerProfile", inertia.Props{
 		"worker": DiscoveredWorkerProfile{
 			WorkerID:              target.ID,
@@ -192,7 +198,8 @@ func Show(r *web.Request) *web.Response {
 			RatingAverage:         nil,
 			RatingCount:           0,
 		},
-		"backToScanUrl": buildBackToScanURL(query),
+		"pokeEligibility": pokeEligibility,
+		"backToScanUrl":   buildBackToScanURL(query),
 	})
 }
 

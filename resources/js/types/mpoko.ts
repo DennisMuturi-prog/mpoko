@@ -128,3 +128,135 @@ export interface DiscoveredWorkerProfile {
     rating_average: number | null;
     rating_count: number;
 }
+
+export type PokeStatus = 'pending' | 'accepted' | 'declined' | 'withdrawn' | 'expired';
+
+export type ConversationStatus = 'open' | 'closed' | 'blocked';
+
+export interface PokeEligibility {
+    can_poke: boolean;
+    code: 'ready' | 'open_conversation' | 'pending_poke' | 'decline_cooldown' | 'worker_unavailable';
+    reason: string;
+    existing_conversation_id: number | null;
+    pending_poke_id: number | null;
+    cooldown_ends_at: string | null;
+}
+
+export interface SentPokeItem {
+    id: number;
+    worker_id: number;
+    worker_display_name: string;
+    worker_availability: WorkerAvailability;
+    service_id: number | null;
+    service_name: string | null;
+    note: string;
+    status: PokeStatus;
+    expires_at: string;
+    responded_at: string | null;
+    created_at: string;
+    conversation_id: number | null;
+}
+
+export interface IncomingPokeItem {
+    id: number;
+    display_name: string;
+    age: number;
+    rating_average: number | null;
+    rating_count: number;
+    completed_link_ups_count: number;
+    en_route_cancellations_count: number;
+    service_id: number | null;
+    service_name: string | null;
+    note: string;
+    status: PokeStatus;
+    expires_at: string;
+    responded_at: string | null;
+    created_at: string;
+    conversation_id: number | null;
+}
+
+export interface ConversationListItem {
+    id: number;
+    status: ConversationStatus;
+    counterpart_id: number;
+    counterpart_display_name: string;
+    counterpart_role: UserRole;
+    service_name: string | null;
+    last_message_body: string | null;
+    last_message_sender_display_name: string | null;
+    last_message_at: string | null;
+    closed_at: string | null;
+    updated_at: string;
+}
+
+export interface ConversationCounterpart {
+    id: number;
+    display_name: string;
+    role: UserRole;
+}
+
+export interface ConversationPokeContext {
+    id: number;
+    service_name: string | null;
+    note: string;
+    created_at: string;
+}
+
+export interface ConversationDetail {
+    id: number;
+    status: ConversationStatus;
+    closed_by_id: number | null;
+    closed_at: string | null;
+    created_at: string;
+    updated_at: string;
+    counterpart: ConversationCounterpart;
+    poke: ConversationPokeContext;
+}
+
+export interface MessageItem {
+    id: number;
+    conversation_id: number;
+    sender_id: number;
+    sender_display_name: string;
+    body: string;
+    created_at: string;
+}
+
+export interface PokeCreatedPayload {
+    id: number;
+    display_name: string;
+    age: number;
+    rating_average: number | null;
+    rating_count: number;
+    completed_link_ups_count: number;
+    en_route_cancellations_count: number;
+    service_id: number | null;
+    service_name: string | null;
+    note: string;
+    status: PokeStatus;
+    expires_at: string;
+    created_at: string;
+}
+
+export interface PokeUpdatedPayload {
+    id: number;
+    status: PokeStatus;
+    conversation_id: number | null;
+    responded_at: string | null;
+}
+
+export interface MessageSentPayload {
+    id: number;
+    conversation_id: number;
+    sender_id: number;
+    sender_display_name: string;
+    body: string;
+    created_at: string;
+}
+
+export interface ConversationClosedPayload {
+    conversation_id: number;
+    status: ConversationStatus;
+    closed_by_id: number | null;
+    closed_at: string | null;
+}

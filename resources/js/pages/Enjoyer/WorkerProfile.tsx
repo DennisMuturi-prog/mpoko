@@ -1,11 +1,12 @@
-import { Link } from '@inertiajs/react';
-import { useState } from 'react';
+import { Link, useForm } from '@inertiajs/react';
+import { type FormEvent, useState } from 'react';
 
 import { AppShell } from '@/layouts/AppShell';
-import type { DiscoveredWorkerProfile, WorkerAvailability } from '@/types/mpoko';
+import type { DiscoveredWorkerProfile, PokeEligibility, WorkerAvailability } from '@/types/mpoko';
 
 interface Props {
     worker: DiscoveredWorkerProfile;
+    pokeEligibility: PokeEligibility;
     backToScanUrl: string;
 }
 
@@ -28,10 +29,28 @@ function formatKes(amount: number): string {
     return `KES ${amount.toLocaleString('en-KE')}`;
 }
 
-export default function WorkerProfile({ worker, backToScanUrl }: Props) {
+export default function WorkerProfile({ worker, pokeEligibility, backToScanUrl }: Props) {
     const [activePhotoIndex, setActivePhotoIndex] = useState(0);
     const activePhoto = worker.gallery_photos[activePhotoIndex] ?? worker.gallery_photos[0] ?? null;
     const availability = availabilityBadge[worker.availability];
+
+    const pokeForm = useForm<{ service_id: string; note: string }>({
+        service_id: '',
+        note: '',
+    });
+
+    const pokeErrors = pokeForm.errors as Partial<Record<'service_id' | 'note' | 'poke', string>>;
+
+    const handleSendPoke = (event: FormEvent) => {
+        event.preventDefault();
+        pokeForm.transform((data) => ({
+            service_id: data.service_id === '' ? null : Number(data.service_id),
+            note: data.note,
+        }));
+        pokeForm.post(`/workers/${worker.worker_id}/pokes`, {
+            preserveScroll: true,
+        });
+    };
 
     return (
         <AppShell title={worker.display_name}>
@@ -117,6 +136,107 @@ export default function WorkerProfile({ worker, backToScanUrl }: Props) {
                         </div>
                     )}
                 </div>
+            </section>
+
+            <section className="rounded-2xl border border-zinc-800/80 bg-zinc-900/60 p-4">
+                <div className="space-y-1">
+                    <h2 className="text-sm font-semibold text-white">Poke to Open a Conversation</h2>
+                    <p className="text-xs leading-5 text-zinc-400">
+                        Conversations open only after a Sex Worker accepts your Poke. Pokes expire automatically after
+                        30 minutes if unanswered.
+                    </p>
+                </div>
+
+                {pokeEligibility.existing_conversation_id !== null ? (
+                    <div className="mt-3 space-y-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3.5">
+                        <p className="text-xs text-emerald-200">{pokeEligibility.reason}</p>
+                        <Link
+                            href={`/conversations/${pokeEligibility.existing_conversation_id}`}
+                            className="inline-flex w-full items-center justify-center rounded-xl bg-rose-500 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-rose-400"
+                        >
+                            Open Conversation
+                        </Link>
+                    </div>
+                ) : pokeEligibility.pending_poke_id !== null ? (
+                    <div className="mt-3 space-y-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5">
+                        <div className="flex items-center justify-between gap-2">
+                            <span className="rounded-full border border-amber-400/40 bg-amber-400/10 px-2.5 py-0.5 text-xs font-medium text-amber-200">
+                                Pending Poke
+                            </span>
+                            <Link
+                                href="/pokes"
+                                className="text-xs font-medium text-amber-200 underline underline-offset-4 hover:text-white"
+                            >
+                                Manage in Pokes
+                            </Link>
+                        </div>
+                        <p className="text-xs text-amber-100/90">{pokeEligibility.reason}</p>
+                    </div>
+                ) : pokeEligibility.code === 'decline_cooldown' ? (
+                    <div className="mt-3 rounded-xl border border-zinc-700 bg-zinc-950/80 p-3.5">
+                        <p className="text-xs font-medium text-zinc-200">24-hour cooldown active</p>
+                        <p className="mt-1 text-xs leading-5 text-zinc-400">{pokeEligibility.reason}</p>
+                    </div>
+                ) : !pokeEligibility.can_poke ? (
+                    <div className="mt-3 rounded-xl border border-zinc-800 bg-zinc-950/80 p-3.5">
+                        <p className="text-xs leading-5 text-zinc-400">{pokeEligibility.reason}</p>
+                    </div>
+                ) : (
+                    <form onSubmit={handleSendPoke} className="mt-3 space-y-3">
+                        {pokeErrors.poke && (
+                            <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+                                {pokeErrors.poke}
+                            </p>
+                        )}
+
+                        <div className="space-y-1.5">
+                            <label htmlFor="poke-service" className="block text-xs font-medium text-zinc-300">
+                                Service (optional)
+                            </label>
+                            <select
+                                id="poke-service"
+                                value={pokeForm.data.service_id}
+                                onChange={(e) => pokeForm.setData('service_id', e.target.value)}
+                                className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2.5 text-sm text-zinc-100 focus:border-rose-500 focus:outline-none"
+                            >
+                                <option value="">No specific Service — discuss in Conversation</option>
+                                {worker.services.map((service) => (
+                                    <option key={service.service_id} value={String(service.service_id)}>
+                                        {service.name} ({formatKes(service.rate_kes)})
+                                    </option>
+                                ))}
+                            </select>
+                            {pokeErrors.service_id && <p className="text-xs text-rose-300">{pokeErrors.service_id}</p>}
+                        </div>
+
+                        <div className="space-y-1.5">
+                            <div className="flex items-center justify-between">
+                                <label htmlFor="poke-note" className="block text-xs font-medium text-zinc-300">
+                                    Short note (optional)
+                                </label>
+                                <span className="text-[11px] text-zinc-500">{pokeForm.data.note.length}/200</span>
+                            </div>
+                            <textarea
+                                id="poke-note"
+                                rows={3}
+                                maxLength={200}
+                                value={pokeForm.data.note}
+                                onChange={(e) => pokeForm.setData('note', e.target.value)}
+                                placeholder="Introduce yourself briefly or share preferred timing..."
+                                className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-rose-500 focus:outline-none"
+                            />
+                            {pokeErrors.note && <p className="text-xs text-rose-300">{pokeErrors.note}</p>}
+                        </div>
+
+                        <button
+                            type="submit"
+                            disabled={pokeForm.processing}
+                            className="w-full rounded-xl bg-rose-500 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-rose-400 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                            {pokeForm.processing ? 'Sending Poke...' : 'Send a Poke'}
+                        </button>
+                    </form>
+                )}
             </section>
 
             <section className="rounded-2xl border border-zinc-800/80 bg-zinc-900/60 p-4">

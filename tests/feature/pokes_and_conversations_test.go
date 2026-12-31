@@ -1,0 +1,602 @@
+package feature_test
+
+import (
+	"fmt"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"go.laravel.com/broadcast"
+	"go.laravel.com/broadcasttest"
+	"go.laravel.com/date"
+	"go.laravel.com/db"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/model"
+
+	"app/database/factories"
+	"app/events"
+	"app/jobs"
+	"app/models"
+	"app/tests"
+)
+
+func newReverbTestClient(t *testing.T) (*laraveltest.Client, *broadcasttest.Fake) {
+	t.Helper()
+
+	client := tests.New(t, laraveltest.Env(map[string]string{
+		"BROADCAST_CONNECTION": "reverb",
+		"REVERB_APP_ID":        "mpoko-test",
+		"REVERB_APP_KEY":       "test-key",
+		"REVERB_APP_SECRET":    "test-secret",
+		"REVERB_HOST":          "localhost",
+		"REVERB_PORT":          "8080",
+		"REVERB_SCHEME":        "http",
+	}))
+	broadcasts := broadcasttest.New(client)
+
+	return client, broadcasts
+}
+
+func TestPokeGuardsEligibilityAndDeclineCooldown(t *testing.T) {
+	client, broadcasts := newReverbTestClient(t)
+	now := date.Now(client.Context()).UTC()
+
+	worker, profile := createSexWorkerFixture(t, client, workerFixtureOptions{
+		displayName: "Zuri Online",
+		bio:         "Friendly and punctual",
+		email:       "zuri-secret@example.com",
+		verified:    true,
+		withCover:   true,
+		rates:       map[string]int{"short-time": 3500},
+	})
+	shortTime, err := factories.FindServiceBySlug(client.Context(), "short-time")
+	if err != nil {
+		t.Fatalf("find short-time service: %v", err)
+	}
+	overnight, err := factories.FindServiceBySlug(client.Context(), "overnight")
+	if err != nil {
+		t.Fatalf("find overnight service: %v", err)
+	}
+
+	enjoyer := client.Create(factories.User.State(factories.SexEnjoyer), func(u *models.User) {
+		u.Name = "Secret Legal Enjoyer"
+		u.DisplayName = "Kofi"
+		u.Email = "kofi-private@example.com"
+	})
+
+	// 1. Offline Sex Worker rejects Pokes and WorkerProfile reports ineligible.
+	client.ActingAs(&enjoyer).
+		Get(fmt.Sprintf("/workers/%d", worker.ID)).
+		AssertOK().
+		AssertInertia("Enjoyer/WorkerProfile").
+		AssertProp("pokeEligibility.can_poke", false).
+		AssertProp("pokeEligibility.code", "worker_unavailable")
+
+	client.ActingAs(&enjoyer).
+		PostJSON(fmt.Sprintf("/workers/%d/pokes", worker.ID), map[string]any{
+			"service_id": shortTime.ID,
+			"note":       "Hey there",
+		}).
+		AssertUnprocessable().
+		AssertInvalid("poke")
+	broadcasts.AssertNothingBroadcasted()
+
+	// 2. Busy Sex Worker also rejects Pokes.
+	if err := model.Update(client.Context(), &profile, db.Values{
+		"availability": models.AvailabilityBusy,
+	}); err != nil {
+		t.Fatalf("set busy: %v", err)
+	}
+	client.ActingAs(&enjoyer).
+		PostJSON(fmt.Sprintf("/workers/%d/pokes", worker.ID), map[string]any{
+			"note": "Are you free?",
+		}).
+		AssertUnprocessable().
+		AssertInvalid("poke")
+
+	// 3. Unverified Sex Worker returns 404.
+	unverifiedWorker, _ := createSexWorkerFixture(t, client, workerFixtureOptions{
+		displayName: "Unverified",
+		verified:    false,
+		withCover:   true,
+		rates:       map[string]int{"short-time": 3000},
+	})
+	client.ActingAs(&enjoyer).
+		PostJSON(fmt.Sprintf("/workers/%d/pokes", unverifiedWorker.ID), map[string]any{"note": "Hi"}).
+		AssertNotFound()
+
+	// 4. Bring Sex Worker Online.
+	setWorkerOnlineDirect(t, client, &profile, -1.2921, 36.8219, now)
+
+	// Note > 200 UTF-8 runes is rejected.
+	tooLongNote := strings.Repeat("a", 201)
+	client.ActingAs(&enjoyer).
+		PostJSON(fmt.Sprintf("/workers/%d/pokes", worker.ID), map[string]any{
+			"service_id": shortTime.ID,
+			"note":       tooLongNote,
+		}).
+		AssertUnprocessable().
+		AssertInvalid("note")
+
+	// Service not offered by this Sex Worker is rejected.
+	client.ActingAs(&enjoyer).
+		PostJSON(fmt.Sprintf("/workers/%d/pokes", worker.ID), map[string]any{
+			"service_id": overnight.ID,
+			"note":       "Overnight?",
+		}).
+		AssertUnprocessable().
+		AssertInvalid("service_id")
+
+	// 5. Valid Poke with exactly 200 UTF-8 runes succeeds and broadcasts PokeCreated synchronously.
+	exactNote := strings.Repeat("é", 200)
+	client.ActingAs(&enjoyer).
+		Post(fmt.Sprintf("/workers/%d/pokes", worker.ID), url.Values{
+			"service_id": {fmt.Sprint(shortTime.ID)},
+			"note":       {exactNote},
+		}).
+		AssertRedirect("/pokes")
+
+	poke, err := model.Query[models.Poke]().
+		WhereEq("enjoyer_id", enjoyer.ID).
+		WhereEq("worker_id", worker.ID).
+		First(client.Context())
+	if err != nil {
+		t.Fatalf("load created poke: %v", err)
+	}
+	if poke.Status != models.PokePending {
+		t.Fatalf("poke status = %q, want pending", poke.Status)
+	}
+
+	broadcasts.AssertBroadcasted(func(e events.PokeCreated, b broadcasttest.Broadcast) bool {
+		payload := b.Payload()
+		return !b.Queued &&
+			len(b.Channels) == 1 &&
+			b.Channels[0] == broadcast.Private(fmt.Sprintf("users.%d", worker.ID)) &&
+			e.ID == poke.ID &&
+			payload["display_name"] == "Kofi" &&
+			payload["service_name"] == shortTime.Name &&
+			payload["note"] == exactNote &&
+			payload["status"] == string(models.PokePending) &&
+			payload["email"] == nil
+	})
+
+	// 6. Duplicate pending Poke is blocked, and WorkerProfile shows pending_poke_id.
+	client.ActingAs(&enjoyer).
+		Get(fmt.Sprintf("/workers/%d", worker.ID)).
+		AssertOK().
+		AssertInertia("Enjoyer/WorkerProfile").
+		AssertProp("pokeEligibility.can_poke", false).
+		AssertProp("pokeEligibility.code", "pending_poke").
+		AssertProp("pokeEligibility.pending_poke_id", float64(poke.ID))
+
+	client.ActingAs(&enjoyer).
+		PostJSON(fmt.Sprintf("/workers/%d/pokes", worker.ID), map[string]any{
+			"note": "Second poke",
+		}).
+		AssertUnprocessable().
+		AssertInvalid("poke")
+
+	// 7. Sex Worker views incoming Pokes without private enjoyer PII leaked.
+	workerPokesRes := client.ActingAs(&worker).
+		Get("/worker/pokes").
+		AssertOK().
+		AssertInertia("Worker/Pokes").
+		AssertPropCount("pokes", 1)
+	if strings.Contains(workerPokesRes.Body, "Secret Legal Enjoyer") || strings.Contains(workerPokesRes.Body, "kofi-private@example.com") {
+		t.Fatalf("worker pokes leaked private enjoyer PII")
+	}
+
+	// 8. Sex Worker declines Poke -> broadcasts PokeUpdated to both users and triggers 24h cooldown.
+	client.ActingAs(&worker).
+		Post(fmt.Sprintf("/worker/pokes/%d/decline", poke.ID), nil).
+		AssertRedirect("/worker/pokes")
+
+	client.Refresh(&poke)
+	if poke.Status != models.PokeDeclined || poke.RespondedAt == nil {
+		t.Fatalf("declined poke status=%q responded_at=%v", poke.Status, poke.RespondedAt)
+	}
+
+	broadcasts.AssertBroadcasted(func(e events.PokeUpdated, b broadcasttest.Broadcast) bool {
+		return !b.Queued &&
+			e.ID == poke.ID &&
+			e.Status == models.PokeDeclined &&
+			slices.Contains(b.Channels, broadcast.Private(fmt.Sprintf("users.%d", worker.ID))) &&
+			slices.Contains(b.Channels, broadcast.Private(fmt.Sprintf("users.%d", enjoyer.ID)))
+	})
+
+	// Re-poking immediately is blocked by 24h cooldown.
+	client.ActingAs(&enjoyer).
+		Get(fmt.Sprintf("/workers/%d", worker.ID)).
+		AssertOK().
+		AssertProp("pokeEligibility.can_poke", false).
+		AssertProp("pokeEligibility.code", "decline_cooldown")
+
+	client.Travel(23*time.Hour + 59*time.Minute)
+	client.ActingAs(&enjoyer).
+		PostJSON(fmt.Sprintf("/workers/%d/pokes", worker.ID), map[string]any{"note": "Still too soon"}).
+		AssertUnprocessable().
+		AssertInvalid("poke")
+
+	// After 24h + 2m (past 24h cooldown), re-poking succeeds!
+	client.Travel(2 * time.Minute)
+	client.ActingAs(&enjoyer).
+		Get(fmt.Sprintf("/workers/%d", worker.ID)).
+		AssertOK().
+		AssertProp("pokeEligibility.can_poke", true)
+
+	client.ActingAs(&enjoyer).
+		Post(fmt.Sprintf("/workers/%d/pokes", worker.ID), url.Values{
+			"note": {"Checking in after 24h"},
+		}).
+		AssertRedirect("/pokes")
+}
+
+func TestEnjoyerWithdrawPokeAndExpiryJob(t *testing.T) {
+	client, broadcasts := newReverbTestClient(t)
+	now := date.Now(client.Context()).UTC()
+
+	worker, profile := createSexWorkerFixture(t, client, workerFixtureOptions{
+		displayName: "Amara",
+		verified:    true,
+		withCover:   true,
+		rates:       map[string]int{"short-time": 3000},
+	})
+	setWorkerOnlineDirect(t, client, &profile, -1.2921, 36.8219, now)
+
+	enjoyerA := client.Create(factories.User.State(factories.SexEnjoyer))
+	enjoyerB := client.Create(factories.User.State(factories.SexEnjoyer))
+
+	// Enjoyer A sends Poke and withdraws it.
+	client.ActingAs(&enjoyerA).
+		Post(fmt.Sprintf("/workers/%d/pokes", worker.ID), url.Values{"note": {"Hello"}}).
+		AssertRedirect("/pokes")
+
+	pokeA, err := model.Query[models.Poke]().
+		WhereEq("enjoyer_id", enjoyerA.ID).
+		First(client.Context())
+	if err != nil {
+		t.Fatalf("load pokeA: %v", err)
+	}
+
+	// Another Sex Enjoyer cannot withdraw Enjoyer A's Poke.
+	client.ActingAs(&enjoyerB).
+		Delete(fmt.Sprintf("/pokes/%d", pokeA.ID)).
+		AssertForbidden()
+
+	client.ActingAs(&enjoyerA).
+		Delete(fmt.Sprintf("/pokes/%d", pokeA.ID)).
+		AssertRedirect("/pokes")
+
+	client.Refresh(&pokeA)
+	if pokeA.Status != models.PokeWithdrawn || pokeA.RespondedAt == nil {
+		t.Fatalf("pokeA status=%q responded_at=%v, want withdrawn", pokeA.Status, pokeA.RespondedAt)
+	}
+	broadcasts.AssertBroadcasted(func(e events.PokeUpdated, b broadcasttest.Broadcast) bool {
+		return e.ID == pokeA.ID && e.Status == models.PokeWithdrawn
+	})
+
+	// Enjoyer A can immediately send a fresh Poke after withdrawing (no cooldown).
+	client.ActingAs(&enjoyerA).
+		Post(fmt.Sprintf("/workers/%d/pokes", worker.ID), url.Values{"note": {"Older poke"}}).
+		AssertRedirect("/pokes")
+
+	olderPoke, err := model.Query[models.Poke]().
+		WhereEq("enjoyer_id", enjoyerA.ID).
+		WhereEq("status", models.PokePending).
+		First(client.Context())
+	if err != nil {
+		t.Fatalf("load older poke: %v", err)
+	}
+
+	// Travel 20 minutes, then Enjoyer B sends a newer Poke.
+	client.Travel(20 * time.Minute)
+	client.ActingAs(&enjoyerB).
+		Post(fmt.Sprintf("/workers/%d/pokes", worker.ID), url.Values{"note": {"Newer poke"}}).
+		AssertRedirect("/pokes")
+
+	newerPoke, err := model.Query[models.Poke]().
+		WhereEq("enjoyer_id", enjoyerB.ID).
+		WhereEq("status", models.PokePending).
+		First(client.Context())
+	if err != nil {
+		t.Fatalf("load newer poke: %v", err)
+	}
+
+	// Travel 11 more minutes (olderPoke is 31 min old -> expired; newerPoke is 11 min old -> still pending).
+	client.Travel(11 * time.Minute)
+
+	// Attempting to accept an expired Poke before the cleanup job runs marks it expired and returns 422.
+	// First verify direct jobs.ExpirePendingPokes marks olderPoke expired while leaving newerPoke pending.
+	if err := (jobs.ExpirePendingPokes{}).Handle(client.Context()); err != nil {
+		t.Fatalf("ExpirePendingPokes.Handle: %v", err)
+	}
+
+	client.Refresh(&olderPoke)
+	client.Refresh(&newerPoke)
+	if olderPoke.Status != models.PokeExpired || olderPoke.RespondedAt == nil {
+		t.Fatalf("olderPoke status=%q responded_at=%v, want expired", olderPoke.Status, olderPoke.RespondedAt)
+	}
+	if newerPoke.Status != models.PokePending {
+		t.Fatalf("newerPoke status=%q, want pending", newerPoke.Status)
+	}
+
+	// Also verify accepting a Poke that expired without the job running yet marks it expired and returns 422.
+	client.Travel(20 * time.Minute) // newerPoke is now 31 minutes old
+	client.ActingAs(&worker).
+		PostJSON(fmt.Sprintf("/worker/pokes/%d/acceptance", newerPoke.ID), nil).
+		AssertUnprocessable().
+		AssertInvalid("poke")
+
+	client.Refresh(&newerPoke)
+	if newerPoke.Status != models.PokeExpired {
+		t.Fatalf("newerPoke after late accept status=%q, want expired", newerPoke.Status)
+	}
+}
+
+func TestManualOfflineBlocksNewPokesButAllowsPendingResponsesAndOpenConversations(t *testing.T) {
+	client, _ := newReverbTestClient(t)
+	now := date.Now(client.Context()).UTC()
+
+	worker, profile := createSexWorkerFixture(t, client, workerFixtureOptions{
+		displayName: "Nia",
+		verified:    true,
+		withCover:   true,
+		rates:       map[string]int{"short-time": 3500},
+	})
+	setWorkerOnlineDirect(t, client, &profile, -1.2921, 36.8219, now)
+
+	enjoyerExisting := client.Create(factories.User.State(factories.SexEnjoyer))
+	enjoyerPending := client.Create(factories.User.State(factories.SexEnjoyer))
+	enjoyerNew := client.Create(factories.User.State(factories.SexEnjoyer))
+
+	// 1. Existing Conversation opened while Online.
+	client.ActingAs(&enjoyerExisting).
+		Post(fmt.Sprintf("/workers/%d/pokes", worker.ID), url.Values{"note": {"Open conv"}}).
+		AssertRedirect("/pokes")
+	existingPoke, err := model.Query[models.Poke]().WhereEq("enjoyer_id", enjoyerExisting.ID).First(client.Context())
+	if err != nil {
+		t.Fatalf("load existing poke: %v", err)
+	}
+	client.ActingAs(&worker).
+		Post(fmt.Sprintf("/worker/pokes/%d/acceptance", existingPoke.ID), nil).
+		AssertOK().
+		AssertInertia("Conversations/Show")
+	openConv, err := model.Query[models.Conversation]().WhereEq("poke_id", existingPoke.ID).First(client.Context())
+	if err != nil {
+		t.Fatalf("load open conversation: %v", err)
+	}
+
+	// 2. Pending Poke received while Online.
+	client.ActingAs(&enjoyerPending).
+		Post(fmt.Sprintf("/workers/%d/pokes", worker.ID), url.Values{"note": {"Pending before offline"}}).
+		AssertRedirect("/pokes")
+	pendingPoke, err := model.Query[models.Poke]().WhereEq("enjoyer_id", enjoyerPending.ID).First(client.Context())
+	if err != nil {
+		t.Fatalf("load pending poke: %v", err)
+	}
+
+	// 3. Sex Worker manually goes Offline.
+	client.ActingAs(&worker).
+		Put("/worker/availability", url.Values{"availability": {"offline"}}).
+		AssertRedirect("/worker")
+
+	// 4. New Poke from enjoyerNew is rejected because worker is Offline.
+	client.ActingAs(&enjoyerNew).
+		PostJSON(fmt.Sprintf("/workers/%d/pokes", worker.ID), map[string]any{"note": "Late poke"}).
+		AssertUnprocessable().
+		AssertInvalid("poke")
+
+	// 5. Offline Sex Worker CAN still accept the already-received pending Poke!
+	client.ActingAs(&worker).
+		Post(fmt.Sprintf("/worker/pokes/%d/acceptance", pendingPoke.ID), nil).
+		AssertOK().
+		AssertInertia("Conversations/Show")
+	client.Refresh(&pendingPoke)
+	if pendingPoke.Status != models.PokeAccepted {
+		t.Fatalf("pendingPoke accepted while offline status=%q, want accepted", pendingPoke.Status)
+	}
+
+	// 6. Offline Sex Worker CAN still send messages in the existing Open Conversation!
+	client.ActingAs(&worker).
+		Post(fmt.Sprintf("/conversations/%d/messages", openConv.ID), url.Values{
+			"body": {"Still here even while Offline!"},
+		}).
+		AssertRedirect(fmt.Sprintf("/conversations/%d", openConv.ID))
+
+	msgCount, err := model.Query[models.Message]().WhereEq("conversation_id", openConv.ID).Count(client.Context())
+	if err != nil {
+		t.Fatalf("count messages: %v", err)
+	}
+	if msgCount != 1 {
+		t.Fatalf("message count = %d, want 1", msgCount)
+	}
+}
+
+func TestConversationMessagingClosureBroadcastsAndChannelAuth(t *testing.T) {
+	client, broadcasts := newReverbTestClient(t)
+	now := date.Now(client.Context()).UTC()
+
+	worker, profile := createSexWorkerFixture(t, client, workerFixtureOptions{
+		displayName: "Sanaa",
+		email:       "sanaa-private@example.com",
+		verified:    true,
+		withCover:   true,
+		rates:       map[string]int{"short-time": 4000},
+	})
+	setWorkerOnlineDirect(t, client, &profile, -1.2921, 36.8219, now)
+
+	enjoyer := client.Create(factories.User.State(factories.SexEnjoyer), func(u *models.User) {
+		u.DisplayName = "Darius"
+		u.Email = "darius-private@example.com"
+	})
+	outsider := client.Create(factories.User.State(factories.SexEnjoyer))
+	suspended := client.Create(factories.User.State(factories.SexEnjoyer).State(factories.Suspended))
+
+	// Send and accept Poke to open Conversation.
+	client.ActingAs(&enjoyer).
+		Post(fmt.Sprintf("/workers/%d/pokes", worker.ID), url.Values{"note": {"Let's connect"}}).
+		AssertRedirect("/pokes")
+	poke, err := model.Query[models.Poke]().WhereEq("enjoyer_id", enjoyer.ID).First(client.Context())
+	if err != nil {
+		t.Fatalf("load poke: %v", err)
+	}
+
+	client.ActingAs(&worker).
+		Post(fmt.Sprintf("/worker/pokes/%d/acceptance", poke.ID), nil).
+		AssertOK().
+		AssertInertia("Conversations/Show")
+
+	conv, err := model.Query[models.Conversation]().WhereEq("poke_id", poke.ID).First(client.Context())
+	if err != nil {
+		t.Fatalf("load conversation: %v", err)
+	}
+
+	broadcasts.AssertBroadcasted(func(e events.PokeUpdated, b broadcasttest.Broadcast) bool {
+		return !b.Queued &&
+			e.ID == poke.ID &&
+			e.Status == models.PokeAccepted &&
+			e.ConversationID != nil && *e.ConversationID == conv.ID &&
+			slices.Contains(b.Channels, broadcast.Private(fmt.Sprintf("users.%d", worker.ID))) &&
+			slices.Contains(b.Channels, broadcast.Private(fmt.Sprintf("users.%d", enjoyer.ID)))
+	})
+
+	// Existing open Conversation blocks a new Poke and WorkerProfile links directly to it.
+	client.ActingAs(&enjoyer).
+		Get(fmt.Sprintf("/workers/%d", worker.ID)).
+		AssertOK().
+		AssertProp("pokeEligibility.can_poke", false).
+		AssertProp("pokeEligibility.existing_conversation_id", float64(conv.ID))
+
+	client.ActingAs(&enjoyer).
+		PostJSON(fmt.Sprintf("/workers/%d/pokes", worker.ID), map[string]any{"note": "Another poke"}).
+		AssertUnprocessable().
+		AssertInvalid("poke")
+
+	// Channel authorization checks on POST /broadcasting/auth.
+	authChannel := func(c *laraveltest.Client, channel string) {
+		t.Helper()
+		c.Post("/broadcasting/auth", url.Values{
+			"socket_id":    {"123.456"},
+			"channel_name": {channel},
+		}).AssertOK()
+	}
+	denyChannel := func(c *laraveltest.Client, channel string) {
+		t.Helper()
+		c.Post("/broadcasting/auth", url.Values{
+			"socket_id":    {"123.456"},
+			"channel_name": {channel},
+		}).AssertForbidden()
+	}
+
+	// Guest denied everywhere.
+	denyChannel(client, fmt.Sprintf("private-users.%d", worker.ID))
+	denyChannel(client, fmt.Sprintf("private-conversations.%d", conv.ID))
+
+	// User channels: own allowed, other user denied, suspended denied.
+	authChannel(client.ActingAs(&worker), fmt.Sprintf("private-users.%d", worker.ID))
+	denyChannel(client.ActingAs(&worker), fmt.Sprintf("private-users.%d", enjoyer.ID))
+	authChannel(client.ActingAs(&enjoyer), fmt.Sprintf("private-users.%d", enjoyer.ID))
+	denyChannel(client.ActingAs(&suspended), fmt.Sprintf("private-users.%d", suspended.ID))
+
+	// Conversation channel: both participants allowed, outsider denied.
+	authChannel(client.ActingAs(&worker), fmt.Sprintf("private-conversations.%d", conv.ID))
+	authChannel(client.ActingAs(&enjoyer), fmt.Sprintf("private-conversations.%d", conv.ID))
+	denyChannel(client.ActingAs(&outsider), fmt.Sprintf("private-conversations.%d", conv.ID))
+
+	// Outsider cannot view, post messages, or close Conversation.
+	client.ActingAs(&outsider).Get(fmt.Sprintf("/conversations/%d", conv.ID)).AssertForbidden()
+	client.ActingAs(&outsider).PostJSON(fmt.Sprintf("/conversations/%d/messages", conv.ID), map[string]any{"body": "Intruder"}).AssertForbidden()
+	client.ActingAs(&outsider).PostJSON(fmt.Sprintf("/conversations/%d/close", conv.ID), nil).AssertForbidden()
+
+	// Empty or oversized messages are rejected.
+	client.ActingAs(&enjoyer).
+		PostJSON(fmt.Sprintf("/conversations/%d/messages", conv.ID), map[string]any{"body": "   "}).
+		AssertUnprocessable().
+		AssertInvalid("body")
+	client.ActingAs(&enjoyer).
+		PostJSON(fmt.Sprintf("/conversations/%d/messages", conv.ID), map[string]any{"body": strings.Repeat("x", 2001)}).
+		AssertUnprocessable().
+		AssertInvalid("body")
+
+	// Participants exchange text messages -> broadcasts MessageSent on private-conversations.<id>.
+	client.ActingAs(&enjoyer).
+		Post(fmt.Sprintf("/conversations/%d/messages", conv.ID), url.Values{"body": {"Hi Sanaa, are you free at 8pm?"}}).
+		AssertRedirect(fmt.Sprintf("/conversations/%d", conv.ID))
+
+	client.ActingAs(&worker).
+		Post(fmt.Sprintf("/conversations/%d/messages", conv.ID), url.Values{"body": {"Yes! KES 4,000 for Short Time."}}).
+		AssertRedirect(fmt.Sprintf("/conversations/%d", conv.ID))
+
+	broadcasts.AssertBroadcastedTimes[events.MessageSent](2)
+	broadcasts.AssertBroadcasted(func(e events.MessageSent, b broadcasttest.Broadcast) bool {
+		payload := b.Payload()
+		return !b.Queued &&
+			len(b.Channels) == 1 &&
+			b.Channels[0] == broadcast.Private(fmt.Sprintf("conversations.%d", conv.ID)) &&
+			e.SenderID == enjoyer.ID &&
+			payload["sender_display_name"] == "Darius" &&
+			payload["body"] == "Hi Sanaa, are you free at 8pm?"
+	})
+
+	// Both participants see conversation in index and messages in show, without private emails leaked.
+	showRes := client.ActingAs(&enjoyer).
+		Get(fmt.Sprintf("/conversations/%d", conv.ID)).
+		AssertOK().
+		AssertInertia("Conversations/Show").
+		AssertPropCount("messages", 2)
+	if strings.Contains(showRes.Body, "sanaa-private@example.com") || strings.Contains(showRes.Body, "-1.2921") {
+		t.Fatalf("conversation show leaked private email or coordinates")
+	}
+
+	client.ActingAs(&worker).
+		Get("/conversations").
+		AssertOK().
+		AssertInertia("Conversations/Index").
+		AssertPropCount("conversations", 1)
+
+	// Closing Conversation broadcasts ConversationClosed to conversation + both users.
+	client.ActingAs(&worker).
+		Post(fmt.Sprintf("/conversations/%d/close", conv.ID), nil).
+		AssertRedirect(fmt.Sprintf("/conversations/%d", conv.ID))
+
+	client.Refresh(&conv)
+	if conv.Status != models.ConversationClosed || conv.ClosedByID == nil || *conv.ClosedByID != worker.ID || conv.ClosedAt == nil {
+		t.Fatalf("closed conv status=%q closed_by=%v closed_at=%v", conv.Status, conv.ClosedByID, conv.ClosedAt)
+	}
+
+	broadcasts.AssertBroadcasted(func(e events.ConversationClosed, b broadcasttest.Broadcast) bool {
+		return !b.Queued &&
+			e.ConversationID == conv.ID &&
+			e.Status == models.ConversationClosed &&
+			slices.Contains(b.Channels, broadcast.Private(fmt.Sprintf("conversations.%d", conv.ID))) &&
+			slices.Contains(b.Channels, broadcast.Private(fmt.Sprintf("users.%d", worker.ID))) &&
+			slices.Contains(b.Channels, broadcast.Private(fmt.Sprintf("users.%d", enjoyer.ID)))
+	})
+
+	// Closed Conversation rejects further messages.
+	client.ActingAs(&enjoyer).
+		PostJSON(fmt.Sprintf("/conversations/%d/messages", conv.ID), map[string]any{"body": "After close"}).
+		AssertUnprocessable().
+		AssertInvalid("body")
+
+	// After closing, Enjoyer can send a fresh Poke since Sex Worker is Online.
+	client.ActingAs(&enjoyer).
+		Get(fmt.Sprintf("/workers/%d", worker.ID)).
+		AssertOK().
+		AssertProp("pokeEligibility.can_poke", true)
+
+	client.ActingAs(&enjoyer).
+		Post(fmt.Sprintf("/workers/%d/pokes", worker.ID), url.Values{"note": {"Fresh poke after closing"}}).
+		AssertRedirect("/pokes")
+
+	// Blocked conversation denies private channel authorization even for participants.
+	if err := model.Update(client.Context(), &conv, db.Values{
+		"status": models.ConversationBlocked,
+	}); err != nil {
+		t.Fatalf("mark conversation blocked: %v", err)
+	}
+	denyChannel(client.ActingAs(&worker), fmt.Sprintf("private-conversations.%d", conv.ID))
+	denyChannel(client.ActingAs(&enjoyer), fmt.Sprintf("private-conversations.%d", conv.ID))
+}

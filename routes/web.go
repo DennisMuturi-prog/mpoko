@@ -9,11 +9,17 @@ import (
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
+	"app/handlers/conversationclosures"
+	"app/handlers/conversationmessages"
+	"app/handlers/conversations"
 	"app/handlers/discoveredworkers"
 	"app/handlers/fakeverifications"
 	"app/handlers/gallerycovers"
 	"app/handlers/galleryorders"
 	"app/handlers/galleryphotos"
+	"app/handlers/pokeacceptances"
+	"app/handlers/pokedeclines"
+	"app/handlers/pokes"
 	"app/handlers/registrations"
 	"app/handlers/scans"
 	"app/handlers/sessions"
@@ -23,6 +29,7 @@ import (
 	"app/handlers/workeravailability"
 	"app/handlers/workerdashboard"
 	"app/handlers/workerheartbeats"
+	"app/handlers/workerpokes"
 	"app/handlers/workerprofiles"
 	"app/handlers/workerservices"
 	"app/models"
@@ -45,6 +52,10 @@ func Web(route *routing.Router, cfg *config.Config) {
 	authenticated := route.Middleware(auth.Authenticate{})
 	authenticated.Post("/logout", sessions.Destroy).Name("logout")
 	authenticated.Get("/gallery-photos/{photo}", galleryphotos.Show).Name("gallery.photos.show")
+	authenticated.Get("/conversations", conversations.Index).Name("conversations.index")
+	authenticated.Get("/conversations/{conversation}", conversations.Show).Name("conversations.show")
+	authenticated.Post("/conversations/{conversation}/messages", conversationmessages.Store).Name("conversations.messages.store")
+	authenticated.Post("/conversations/{conversation}/close", conversationclosures.Store).Name("conversations.close")
 
 	worker := authenticated.Middleware(authguard.RequireRole(models.RoleSexWorker))
 	worker.Get("/worker", workerdashboard.Show).Name("worker.dashboard")
@@ -60,10 +71,16 @@ func Web(route *routing.Router, cfg *config.Config) {
 	worker.Post("/worker/verification", verifications.Store).Name("worker.verification.store")
 	worker.Get("/worker/verification/fake", fakeverifications.Show).Name("worker.verification.fake.show")
 	worker.Post("/worker/verification/fake", fakeverifications.Store).Name("worker.verification.fake.store")
+	worker.Get("/worker/pokes", workerpokes.Index).Name("worker.pokes.index")
+	worker.Post("/worker/pokes/{poke}/acceptance", pokeacceptances.Store).Name("worker.pokes.accept")
+	worker.Post("/worker/pokes/{poke}/decline", pokedeclines.Store).Name("worker.pokes.decline")
 
 	enjoyer := authenticated.Middleware(authguard.RequireRole(models.RoleSexEnjoyer))
 	enjoyer.Get("/scan", scans.Index).Name("scan.index")
 	enjoyer.Get("/workers/{user}", discoveredworkers.Show).Name("workers.show")
+	enjoyer.Get("/pokes", pokes.Index).Name("enjoyer.pokes.index")
+	enjoyer.Post("/workers/{user}/pokes", pokes.Store).Name("pokes.store")
+	enjoyer.Delete("/pokes/{poke}", pokes.Destroy).Name("pokes.destroy")
 
 	route.Fallback(func(*web.Request) *web.Response {
 		return web.Abort(http.StatusNotFound)

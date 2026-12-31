@@ -11,11 +11,15 @@ interface NavItem {
 const workerNav: NavItem[] = [
     { label: 'Dashboard', href: '/worker' },
     { label: 'Profile', href: '/worker/profile' },
-    { label: 'Pokes' },
-    { label: 'Conversations' },
+    { label: 'Pokes', href: '/worker/pokes' },
+    { label: 'Conversations', href: '/conversations' },
 ];
 
-const enjoyerNav: NavItem[] = [{ label: 'Scan', href: '/scan' }, { label: 'Pokes' }, { label: 'Conversations' }];
+const enjoyerNav: NavItem[] = [
+    { label: 'Scan', href: '/scan' },
+    { label: 'Pokes', href: '/pokes' },
+    { label: 'Conversations', href: '/conversations' },
+];
 
 interface AppShellProps {
     title?: string;
@@ -99,7 +103,10 @@ export function AppShell({ title, children }: AppShellProps) {
                     >
                         <div className="mx-auto grid max-w-md auto-cols-fr grid-flow-col px-2 py-2">
                             {navItems.map((item) => {
-                                const isCurrent = item.href !== undefined && currentPath === item.href;
+                                const isCurrent =
+                                    item.href !== undefined &&
+                                    (currentPath === item.href ||
+                                        (item.href !== '/worker' && currentPath.startsWith(`${item.href}/`)));
 
                                 if (item.href) {
                                     return (

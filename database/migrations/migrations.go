@@ -12,4 +12,7 @@ var All = []db.Migration{
 	{Name: "0002_01_01_000003_create_services_table", Run: createServicesTable},
 	{Name: "0002_01_01_000004_create_worker_services_table", Run: createWorkerServicesTable},
 	{Name: "0002_01_01_000005_create_gallery_photos_table", Run: createGalleryPhotosTable},
+	{Name: "0002_01_01_000006_create_pokes_table", Run: createPokesTable},
+	{Name: "0002_01_01_000007_create_conversations_table", Run: createConversationsTable},
+	{Name: "0002_01_01_000008_create_messages_table", Run: createMessagesTable},
 }

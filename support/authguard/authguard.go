@@ -22,6 +22,10 @@ func (RejectSuspended) Handle(r *web.Request, next web.Next) *web.Response {
 		return web.Fail(err)
 	}
 
+	if r.WantsJSON() || r.URL.Path == "/broadcasting/auth" {
+		return web.Abort(http.StatusForbidden)
+	}
+
 	inertia.ClearHistory(r)
 
 	return web.RedirectRoute("login").With("error", "This account has been suspended.")

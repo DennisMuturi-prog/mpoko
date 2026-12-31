@@ -1,0 +1,109 @@
+package workerpokes
+
+import (
+	"time"
+
+	"go.laravel.com/date"
+	"go.laravel.com/db"
+	"go.laravel.com/inertia"
+	"go.laravel.com/web"
+
+	"app/models"
+)
+
+type IncomingPokeItem struct {
+	ID                        int64             `json:"id"`
+	DisplayName               string            `json:"display_name"`
+	Age                       int               `json:"age"`
+	RatingAverage             *float64          `json:"rating_average"`
+	RatingCount               int               `json:"rating_count"`
+	CompletedLinkUpsCount     int               `json:"completed_link_ups_count"`
+	EnRouteCancellationsCount int               `json:"en_route_cancellations_count"`
+	ServiceID                 *int64            `json:"service_id"`
+	ServiceName               *string           `json:"service_name"`
+	Note                      string            `json:"note"`
+	Status                    models.PokeStatus `json:"status"`
+	ExpiresAt                 time.Time         `json:"expires_at"`
+	RespondedAt               *time.Time        `json:"responded_at"`
+	CreatedAt                 time.Time         `json:"created_at"`
+	ConversationID            *int64            `json:"conversation_id"`
+}
+
+type incomingPokeRow struct {
+	ID             int64             `db:"id"`
+	DisplayName    string            `db:"display_name"`
+	DateOfBirth    *time.Time        `db:"date_of_birth"`
+	ServiceID      *int64            `db:"service_id"`
+	ServiceName    *string           `db:"service_name"`
+	Note           string            `db:"note"`
+	Status         models.PokeStatus `db:"status"`
+	ExpiresAt      time.Time         `db:"expires_at"`
+	RespondedAt    *time.Time        `db:"responded_at"`
+	CreatedAt      time.Time         `db:"created_at"`
+	ConversationID *int64            `db:"conversation_id"`
+}
+
+func Index(r *web.Request) *web.Response {
+	user := models.CurrentUser(r)
+	now := date.Now(r).UTC()
+
+	rows, err := db.Table("pokes as p").
+		Join("users as e", "e.id", "=", "p.enjoyer_id").
+		LeftJoin("services as s", "s.id", "=", "p.service_id").
+		LeftJoin("conversations as c", "c.poke_id", "=", "p.id").
+		Select(
+			"p.id as id",
+			"e.display_name as display_name",
+			"e.date_of_birth as date_of_birth",
+			"p.service_id as service_id",
+			"s.name as service_name",
+			"p.note as note",
+			"p.status as status",
+			"p.expires_at as expires_at",
+			"p.responded_at as responded_at",
+			"p.created_at as created_at",
+			"c.id as conversation_id",
+		).
+		WhereEq("p.worker_id", user.ID).
+		OrderByDesc("p.created_at").
+		OrderByDesc("p.id").
+		Get[incomingPokeRow](r)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	items := make([]IncomingPokeItem, 0, len(rows))
+	for _, row := range rows {
+		status := row.Status
+		if status == models.PokePending && !row.ExpiresAt.After(now) {
+			status = models.PokeExpired
+		}
+
+		age := 0
+		if row.DateOfBirth != nil {
+			age = models.AgeAt(*row.DateOfBirth, now)
+		}
+
+		items = append(items, IncomingPokeItem{
+			ID:                        row.ID,
+			DisplayName:               row.DisplayName,
+			Age:                       age,
+			RatingAverage:             nil,
+			RatingCount:               0,
+			CompletedLinkUpsCount:     0,
+			EnRouteCancellationsCount: 0,
+			ServiceID:                 row.ServiceID,
+			ServiceName:               row.ServiceName,
+			Note:                      row.Note,
+			Status:                    status,
+			ExpiresAt:                 row.ExpiresAt,
+			RespondedAt:               row.RespondedAt,
+			CreatedAt:                 row.CreatedAt,
+			ConversationID:            row.ConversationID,
+		})
+	}
+
+	return inertia.Render("Worker/Pokes", inertia.Props{
+		"pokes": items,
+	})
+}
