@@ -150,6 +150,51 @@ export type ReportReason =
     | 'scam_or_fraud'
     | 'other';
 
+export type ReportStatus = 'open' | 'resolved' | 'dismissed';
+
+export interface AdminReportItem {
+    id: number;
+    reporter_id: number;
+    reporter_display_name: string;
+    reporter_role: UserRole;
+    reported_id: number;
+    reported_display_name: string;
+    reported_role: UserRole;
+    reported_suspended_at: string | null;
+    conversation_id: number | null;
+    link_up_id: number | null;
+    reason: ReportReason;
+    details: string;
+    status: ReportStatus;
+    reviewed_by_id: number | null;
+    reviewed_by_display_name: string | null;
+    reviewed_at: string | null;
+    resolution_note: string;
+    created_at: string;
+}
+
+export interface AdminPendingVerificationItem {
+    profile_id: number;
+    user_id: number;
+    display_name: string;
+    age: number;
+    verification_provider_ref: string | null;
+    created_at: string;
+    updated_at: string;
+}
+
+export interface AdminVerificationReviewItem {
+    id: number;
+    sex_worker_profile_id: number;
+    worker_user_id: number;
+    worker_display_name: string;
+    reviewer_id: number;
+    reviewer_display_name: string;
+    decision: VerificationStatus;
+    note: string;
+    created_at: string;
+}
+
 export interface PokeEligibility {
     can_poke: boolean;
     code: 'ready' | 'open_conversation' | 'pending_poke' | 'decline_cooldown' | 'worker_unavailable' | 'blocked';

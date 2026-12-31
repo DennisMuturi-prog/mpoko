@@ -23,22 +23,26 @@ const enjoyerNav: NavItem[] = [
 
 interface AppShellProps {
     title?: string;
+    wide?: boolean;
     children: ReactNode;
 }
 
-export function AppShell({ title, children }: AppShellProps) {
+export function AppShell({ title, wide = false, children }: AppShellProps) {
     const page = usePage<SharedProps>();
     const user = page.props.auth.user;
     const flash = page.props.flash;
     const currentPath = page.url.split('?')[0];
 
     const isSexWorker = user?.role === 'sex_worker';
+    const isAdmin = Boolean(user?.is_admin);
     const homeHref = isSexWorker ? '/worker' : '/scan';
-    const navItems = isSexWorker ? workerNav : enjoyerNav;
+    const baseNav = isSexWorker ? workerNav : enjoyerNav;
+    const navItems = isAdmin ? [...baseNav, { label: 'Admin', href: '/admin' }] : baseNav;
+    const maxWidthClass = wide ? 'max-w-4xl' : 'max-w-md';
 
     return (
         <div className="min-h-screen bg-zinc-950 text-zinc-100">
-            <div className="mx-auto flex min-h-screen max-w-md flex-col border-x border-zinc-900 bg-zinc-950">
+            <div className={`mx-auto flex min-h-screen ${maxWidthClass} flex-col border-x border-zinc-900 bg-zinc-950`}>
                 <header className="sticky top-0 z-30 border-b border-zinc-800/80 bg-zinc-950/95 px-4 py-3 backdrop-blur">
                     <div className="flex items-center justify-between gap-3">
                         <div className="min-w-0">
@@ -53,7 +57,19 @@ export function AppShell({ title, children }: AppShellProps) {
                         </div>
 
                         {user && (
-                            <div className="flex items-center gap-3">
+                            <div className="flex items-center gap-2.5">
+                                {isAdmin && (
+                                    <Link
+                                        href="/admin"
+                                        className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                                            currentPath === '/admin' || currentPath.startsWith('/admin/')
+                                                ? 'border-rose-500/40 bg-rose-500/15 text-rose-200'
+                                                : 'border-zinc-800 bg-zinc-900 text-zinc-200 hover:border-zinc-700 hover:bg-zinc-800'
+                                        }`}
+                                    >
+                                        Admin
+                                    </Link>
+                                )}
                                 <div className="text-right">
                                     <p className="max-w-32 truncate text-xs font-medium text-zinc-100">
                                         {user.display_name}
@@ -101,7 +117,7 @@ export function AppShell({ title, children }: AppShellProps) {
                         aria-label="Primary navigation"
                         className="fixed inset-x-0 bottom-0 z-30 border-t border-zinc-800/80 bg-zinc-950/95 backdrop-blur"
                     >
-                        <div className="mx-auto grid max-w-md auto-cols-fr grid-flow-col px-2 py-2">
+                        <div className={`mx-auto grid ${maxWidthClass} auto-cols-fr grid-flow-col px-2 py-2`}>
                             {navItems.map((item) => {
                                 const isCurrent =
                                     item.href !== undefined &&

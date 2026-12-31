@@ -9,6 +9,11 @@ import (
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
+	"app/handlers/adminconsole"
+	"app/handlers/adminreports"
+	"app/handlers/adminservices"
+	"app/handlers/adminsuspensions"
+	"app/handlers/adminverifications"
 	"app/handlers/blocks"
 	"app/handlers/conversationclosures"
 	"app/handlers/conversationmessages"
@@ -108,6 +113,15 @@ func Web(route *routing.Router, cfg *config.Config) {
 	enjoyer.Get("/pokes", pokes.Index).Name("enjoyer.pokes.index")
 	enjoyer.Post("/workers/{user}/pokes", pokes.Store).Name("pokes.store")
 	enjoyer.Delete("/pokes/{poke}", pokes.Destroy).Name("pokes.destroy")
+
+	admin := authenticated.Middleware(authguard.RequireAdmin{})
+	admin.Get("/admin", adminconsole.Index).Name("admin.index")
+	admin.Post("/admin/services", adminservices.Store).Name("admin.services.store")
+	admin.Patch("/admin/services/{service}", adminservices.Update).Name("admin.services.update")
+	admin.Patch("/admin/reports/{report}", adminreports.Update).Name("admin.reports.update")
+	admin.Post("/admin/users/{user}/suspension", adminsuspensions.Store).Name("admin.users.suspend")
+	admin.Delete("/admin/users/{user}/suspension", adminsuspensions.Destroy).Name("admin.users.unsuspend")
+	admin.Post("/admin/verifications/{profile}/review", adminverifications.Store).Name("admin.verifications.review")
 
 	route.Fallback(func(*web.Request) *web.Response {
 		return web.Abort(http.StatusNotFound)
