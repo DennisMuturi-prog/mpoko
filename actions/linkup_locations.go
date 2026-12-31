@@ -58,6 +58,13 @@ func UpdateLinkUpLocation(ctx context.Context, actor *models.User, linkUpID int6
 		if linkUp.EnjoyerID != actor.ID {
 			return ErrLinkUpForbidden
 		}
+		blocked, err := IsBlockedBetween(ctx, linkUp.WorkerID, linkUp.EnjoyerID)
+		if err != nil {
+			return err
+		}
+		if blocked {
+			return ErrLinkUpForbidden
+		}
 		if !isLocationShareableStatus(linkUp.Status) {
 			return ErrLocationSharingUnavailable
 		}
@@ -134,6 +141,13 @@ func SetLinkUpFallbackPin(ctx context.Context, actor *models.User, linkUpID int6
 		if linkUp.EnjoyerID != actor.ID {
 			return ErrLinkUpForbidden
 		}
+		blocked, err := IsBlockedBetween(ctx, linkUp.WorkerID, linkUp.EnjoyerID)
+		if err != nil {
+			return err
+		}
+		if blocked {
+			return ErrLinkUpForbidden
+		}
 		if !isLocationShareableStatus(linkUp.Status) {
 			return ErrLocationSharingUnavailable
 		}
@@ -207,6 +221,13 @@ func StopLinkUpLocation(ctx context.Context, actor *models.User, linkUpID int64)
 		if linkUp.EnjoyerID != actor.ID {
 			return ErrLinkUpForbidden
 		}
+		blocked, err := IsBlockedBetween(ctx, linkUp.WorkerID, linkUp.EnjoyerID)
+		if err != nil {
+			return err
+		}
+		if blocked {
+			return ErrLinkUpForbidden
+		}
 		if !isLocationShareableStatus(linkUp.Status) {
 			return ErrLocationSharingUnavailable
 		}
@@ -255,6 +276,14 @@ func GetLinkUpLocationForWorker(ctx context.Context, actor *models.User, linkUpI
 	}
 
 	if linkUp.WorkerID != actor.ID {
+		return LinkUpLocationSnapshot{}, ErrLinkUpForbidden
+	}
+
+	blocked, err := IsBlockedBetween(ctx, linkUp.WorkerID, linkUp.EnjoyerID)
+	if err != nil {
+		return LinkUpLocationSnapshot{}, err
+	}
+	if blocked {
 		return LinkUpLocationSnapshot{}, ErrLinkUpForbidden
 	}
 

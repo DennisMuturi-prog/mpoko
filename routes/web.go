@@ -9,6 +9,7 @@ import (
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
+	"app/handlers/blocks"
 	"app/handlers/conversationclosures"
 	"app/handlers/conversationmessages"
 	"app/handlers/conversations"
@@ -31,6 +32,7 @@ import (
 	"app/handlers/pokedeclines"
 	"app/handlers/pokes"
 	"app/handlers/registrations"
+	"app/handlers/reports"
 	"app/handlers/scans"
 	"app/handlers/sessions"
 	"app/handlers/verifications"
@@ -79,6 +81,8 @@ func Web(route *routing.Router, cfg *config.Config) {
 	authenticated.Delete("/link-ups/{linkup}/location", linkuplocations.Destroy).Name("linkups.location.destroy")
 	authenticated.Put("/link-ups/{linkup}/fallback-pin", linkupfallbackpins.Update).Name("linkups.fallbackpin.update")
 	authenticated.Post("/link-ups/{linkup}/ratings", linkupratings.Store).Name("linkups.ratings.store")
+	authenticated.Post("/blocks", blocks.Store).Name("blocks.store")
+	authenticated.Post("/reports", reports.Store).Name("reports.store")
 
 	worker := authenticated.Middleware(authguard.RequireRole(models.RoleSexWorker))
 	worker.Get("/worker", workerdashboard.Show).Name("worker.dashboard")

@@ -142,9 +142,17 @@ export type PokeStatus = 'pending' | 'accepted' | 'declined' | 'withdrawn' | 'ex
 
 export type ConversationStatus = 'open' | 'closed' | 'blocked';
 
+export type ReportReason =
+    | 'harassment'
+    | 'safety_concern'
+    | 'fake_profile'
+    | 'underage_concern'
+    | 'scam_or_fraud'
+    | 'other';
+
 export interface PokeEligibility {
     can_poke: boolean;
-    code: 'ready' | 'open_conversation' | 'pending_poke' | 'decline_cooldown' | 'worker_unavailable';
+    code: 'ready' | 'open_conversation' | 'pending_poke' | 'decline_cooldown' | 'worker_unavailable' | 'blocked';
     reason: string;
     existing_conversation_id: number | null;
     pending_poke_id: number | null;
@@ -168,6 +176,7 @@ export interface SentPokeItem {
 
 export interface IncomingPokeItem {
     id: number;
+    enjoyer_id: number;
     display_name: string;
     age: number;
     rating_average: number | null;
@@ -287,6 +296,7 @@ export interface MessageItem {
 
 export interface PokeCreatedPayload {
     id: number;
+    enjoyer_id: number;
     display_name: string;
     age: number;
     rating_average: number | null;

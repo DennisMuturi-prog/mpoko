@@ -1,6 +1,7 @@
 import { Link, router, usePage } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 
+import { SafetyActions } from '@/components/SafetyActions';
 import { AppShell } from '@/layouts/AppShell';
 import { getEcho } from '@/lib/echo';
 import type { IncomingPokeItem, PokeCreatedPayload, PokeStatus, PokeUpdatedPayload, SharedProps } from '@/types/mpoko';
@@ -215,13 +216,21 @@ export default function WorkerPokes({ pokes: initialPokes }: Props) {
                                     </p>
                                 )}
 
-                                <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-500">
-                                    <span>Received at {formatTime(poke.created_at)}</span>
-                                    {poke.status === 'pending' ? (
-                                        <span>Expires at {formatTime(poke.expires_at)}</span>
-                                    ) : poke.responded_at ? (
-                                        <span>Updated at {formatTime(poke.responded_at)}</span>
-                                    ) : null}
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500">
+                                    <div className="flex items-center gap-2">
+                                        <span>Received at {formatTime(poke.created_at)}</span>
+                                        {poke.status === 'pending' ? (
+                                            <span>· Expires at {formatTime(poke.expires_at)}</span>
+                                        ) : poke.responded_at ? (
+                                            <span>· Updated at {formatTime(poke.responded_at)}</span>
+                                        ) : null}
+                                    </div>
+                                    <SafetyActions
+                                        targetUserId={poke.enjoyer_id}
+                                        targetDisplayName={poke.display_name}
+                                        conversationId={poke.conversation_id}
+                                        compact
+                                    />
                                 </div>
 
                                 {poke.status === 'pending' && (

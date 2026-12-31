@@ -14,6 +14,7 @@ import (
 
 type IncomingPokeItem struct {
 	ID                        int64             `json:"id"`
+	EnjoyerID                 int64             `json:"enjoyer_id"`
 	DisplayName               string            `json:"display_name"`
 	Age                       int               `json:"age"`
 	RatingAverage             *float64          `json:"rating_average"`
@@ -68,6 +69,15 @@ func Index(r *web.Request) *web.Response {
 			"c.id as conversation_id",
 		).
 		WhereEq("p.worker_id", user.ID).
+		WhereNotExists(
+			db.Table("blocks as b").
+				WhereGroup(func(q *db.Query) *db.Query {
+					return q.WhereEq("b.blocker_id", user.ID).WhereColumn("b.blocked_id", "=", "p.enjoyer_id")
+				}).
+				OrWhereGroup(func(q *db.Query) *db.Query {
+					return q.WhereColumn("b.blocker_id", "=", "p.enjoyer_id").WhereEq("b.blocked_id", user.ID)
+				}),
+		).
 		OrderByDesc("p.created_at").
 		OrderByDesc("p.id").
 		Get[incomingPokeRow](r)
@@ -106,6 +116,7 @@ func Index(r *web.Request) *web.Response {
 		ratingAgg := ratingsMap[row.EnjoyerID]
 		items = append(items, IncomingPokeItem{
 			ID:                        row.ID,
+			EnjoyerID:                 row.EnjoyerID,
 			DisplayName:               row.DisplayName,
 			Age:                       age,
 			RatingAverage:             ratingAgg.Average,

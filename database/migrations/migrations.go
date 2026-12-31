@@ -17,4 +17,6 @@ var All = []db.Migration{
 	{Name: "0002_01_01_000008_create_messages_table", Run: createMessagesTable},
 	{Name: "0002_01_01_000009_create_link_ups_table", Run: createLinkUpsTable},
 	{Name: "0002_01_01_000010_create_ratings_table", Run: createRatingsTable},
+	{Name: "0002_01_01_000011_create_blocks_table", Run: createBlocksTable},
+	{Name: "0002_01_01_000012_create_reports_table", Run: createReportsTable},
 }

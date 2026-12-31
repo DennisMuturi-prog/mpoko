@@ -132,6 +132,13 @@ func ProposeLinkUp(
 		if !conv.IsParticipant(proposer.ID) {
 			return ErrLinkUpForbidden
 		}
+		blocked, err := IsBlockedBetween(ctx, conv.WorkerID, conv.EnjoyerID)
+		if err != nil {
+			return err
+		}
+		if blocked || conv.Status == models.ConversationBlocked {
+			return ErrUserBlocked
+		}
 		if conv.Status != models.ConversationOpen {
 			return ErrConversationClosed
 		}
@@ -323,6 +330,13 @@ func ConfirmLinkUp(ctx context.Context, actor *models.User, linkUpID int64) (mod
 			}
 
 			return fmt.Errorf("load conversation: %w", err)
+		}
+		blocked, err := IsBlockedBetween(ctx, conv.WorkerID, conv.EnjoyerID)
+		if err != nil {
+			return err
+		}
+		if blocked || conv.Status == models.ConversationBlocked {
+			return ErrUserBlocked
 		}
 		if conv.Status != models.ConversationOpen {
 			return ErrConversationClosed

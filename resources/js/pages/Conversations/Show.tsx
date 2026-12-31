@@ -2,6 +2,7 @@ import { Link, router, useForm, usePage } from '@inertiajs/react';
 import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 
 import { LinkUpNavigationMap } from '@/components/LinkUpNavigationMap';
+import { SafetyActions } from '@/components/SafetyActions';
 import { AppShell } from '@/layouts/AppShell';
 import { getEcho, readXsrfToken } from '@/lib/echo';
 import type {
@@ -301,11 +302,34 @@ export default function ConversationsShow({
                           status: payload.status,
                           closed_by_id: payload.closed_by_id,
                           closed_at: payload.closed_at,
+                          grace_closes_at: payload.status === 'blocked' ? null : current.grace_closes_at,
                       }
                     : current,
             );
             setConfirmingClose(false);
             setShowProposeForm(false);
+
+            if (payload.status === 'blocked') {
+                clearLiveWatch();
+                setActiveLocation(null);
+                setLastLocationSentAt(null);
+                setShowManualPinForm(false);
+                setHasActiveLinkUp(false);
+                setGraceClosesAt(null);
+                setLinkUp((current) =>
+                    current
+                        ? {
+                              ...current,
+                              status:
+                                  isActiveStatus(current.status) || current.status === 'proposed'
+                                      ? 'cancelled'
+                                      : current.status,
+                              location_sharing_active: false,
+                              location_sharing_started_at: null,
+                          }
+                        : current,
+                );
+            }
         });
 
         channel.listen('LinkUpUpdated', (payload: LinkUpUpdatedPayload) => {
@@ -357,15 +381,29 @@ export default function ConversationsShow({
             setActiveLocation(null);
             clearLiveWatch();
             setLastLocationSentAt(null);
+            setShowManualPinForm(false);
             setLinkUp((current) =>
                 current && current.id === payload.link_up_id
                     ? {
                           ...current,
+                          status: payload.reason === 'blocked' ? 'cancelled' : current.status,
                           location_sharing_active: false,
                           location_sharing_started_at: null,
                       }
                     : current,
             );
+
+            if (payload.reason === 'blocked') {
+                setHasActiveLinkUp(false);
+                setGraceClosesAt(null);
+                setConfirmingClose(false);
+                setShowProposeForm(false);
+                setConversation((current) => ({
+                    ...current,
+                    status: 'blocked',
+                    grace_closes_at: null,
+                }));
+            }
         });
 
         return () => {
@@ -457,15 +495,29 @@ export default function ConversationsShow({
             }
 
             setActiveLocation(null);
+            clearLiveWatch();
+            setLastLocationSentAt(null);
+            setShowManualPinForm(false);
             setLinkUp((current) =>
                 current && current.id === payload.link_up_id
                     ? {
                           ...current,
+                          status: payload.reason === 'blocked' ? 'cancelled' : current.status,
                           location_sharing_active: false,
                           location_sharing_started_at: null,
                       }
                     : current,
             );
+
+            if (payload.reason === 'blocked') {
+                setHasActiveLinkUp(false);
+                setGraceClosesAt(null);
+                setConversation((current) => ({
+                    ...current,
+                    status: 'blocked',
+                    grace_closes_at: null,
+                }));
+            }
         });
 
         return () => {
@@ -474,7 +526,14 @@ export default function ConversationsShow({
             locationChannel.stopListening('LinkUpLocationStopped');
             echo.leave(locationChannelName);
         };
-    }, [isCurrentUserWorker, activeLinkUpId, activeLinkUpStatus, activeLinkUpSharing, activeLinkUpStartedAt]);
+    }, [
+        isCurrentUserWorker,
+        activeLinkUpId,
+        activeLinkUpStatus,
+        activeLinkUpSharing,
+        activeLinkUpStartedAt,
+        clearLiveWatch,
+    ]);
 
     const handleSendMessage = (event: FormEvent) => {
         event.preventDefault();
@@ -825,10 +884,11 @@ export default function ConversationsShow({
 
     const badge = statusBadge[conversation.status];
     const isOpen = conversation.status === 'open';
+    const isBlocked = conversation.status === 'blocked';
     const canProposeLinkUp = isOpen && !hasActiveLinkUp;
     const isProposer = linkUp !== null && currentUser?.id === linkUp.proposer_id;
     const formattedGraceClosesAt = formatDateTime(graceClosesAt);
-    const canShareOrViewLocation = linkUp !== null && isLocationShareableStatus(linkUp.status);
+    const canShareOrViewLocation = isOpen && linkUp !== null && isLocationShareableStatus(linkUp.status);
     const hasWorkerCoordinates =
         activeLocation !== null &&
         activeLocation.active &&
@@ -870,12 +930,22 @@ export default function ConversationsShow({
                     </div>
                 </div>
 
-                <div>
-                    <h1 className="text-base font-semibold text-white">{conversation.counterpart.display_name}</h1>
-                    <p className="text-xs text-zinc-400">
-                        {conversation.counterpart.role === 'sex_worker' ? 'Sex Worker' : 'Sex Enjoyer'}
-                        {conversation.poke.service_name ? ` · ${conversation.poke.service_name}` : ''}
-                    </p>
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                        <h1 className="text-base font-semibold text-white">{conversation.counterpart.display_name}</h1>
+                        <p className="text-xs text-zinc-400">
+                            {conversation.counterpart.role === 'sex_worker' ? 'Sex Worker' : 'Sex Enjoyer'}
+                            {conversation.poke.service_name ? ` · ${conversation.poke.service_name}` : ''}
+                        </p>
+                    </div>
+                    <SafetyActions
+                        targetUserId={conversation.counterpart.id}
+                        targetDisplayName={conversation.counterpart.display_name}
+                        conversationId={conversation.id}
+                        linkUpId={linkUp?.id ?? null}
+                        compact
+                        hideBlock={isBlocked}
+                    />
                 </div>
 
                 {pageErrors.conversation && (
@@ -1033,7 +1103,7 @@ export default function ConversationsShow({
                             </div>
                         )}
 
-                        {linkUp.status === 'confirmed' && (
+                        {linkUp.status === 'confirmed' && isOpen && (
                             <div className="space-y-2 pt-1">
                                 <p className="text-xs text-emerald-200/90">
                                     Link-Up confirmed! The Sex Worker is now marked Busy and hidden from Scans.
@@ -1065,7 +1135,7 @@ export default function ConversationsShow({
                             </div>
                         )}
 
-                        {linkUp.status === 'en_route' && (
+                        {linkUp.status === 'en_route' && isOpen && (
                             <div className="space-y-2 pt-1">
                                 <p className="text-xs text-sky-200/90">
                                     Sex Worker is En Route. Mark Arrived once you meet.
@@ -1255,7 +1325,7 @@ export default function ConversationsShow({
                             </div>
                         )}
 
-                        {linkUp.status === 'arrived' && (
+                        {linkUp.status === 'arrived' && isOpen && (
                             <div className="space-y-2 pt-1">
                                 <p className="text-xs text-indigo-200/90">
                                     Arrival recorded. Mark Completed once the Link-Up finishes.
@@ -1272,6 +1342,19 @@ export default function ConversationsShow({
                                         {linkUpActionBusy === 'complete' ? 'Completing...' : 'Mark Completed'}
                                     </button>
                                 </div>
+                            </div>
+                        )}
+
+                        {isOpen && isActiveStatus(linkUp.status) && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800/80 pt-3">
+                                <span className="text-[11px] font-medium text-zinc-400">Link-Up Safety</span>
+                                <SafetyActions
+                                    targetUserId={conversation.counterpart.id}
+                                    targetDisplayName={conversation.counterpart.display_name}
+                                    conversationId={conversation.id}
+                                    linkUpId={linkUp.id}
+                                    compact
+                                />
                             </div>
                         )}
 
@@ -1581,9 +1664,20 @@ export default function ConversationsShow({
                     </div>
                 </form>
             ) : (
-                <section className="rounded-2xl border border-zinc-800/80 bg-zinc-900/60 p-4 text-center">
-                    <p className="text-xs font-medium text-zinc-300">This Conversation is {conversation.status}.</p>
-                    <p className="mt-1 text-xs text-zinc-500">New messages can no longer be sent.</p>
+                <section
+                    role="status"
+                    className={`rounded-2xl border p-4 text-center ${
+                        isBlocked ? 'border-rose-500/30 bg-rose-500/10' : 'border-zinc-800/80 bg-zinc-900/60'
+                    }`}
+                >
+                    <p className={`text-xs font-semibold ${isBlocked ? 'text-rose-200' : 'text-zinc-300'}`}>
+                        {isBlocked ? 'Conversation closed — Blocked' : `This Conversation is ${conversation.status}.`}
+                    </p>
+                    <p className={`mt-1 text-xs ${isBlocked ? 'text-rose-200/80' : 'text-zinc-500'}`}>
+                        {isBlocked
+                            ? 'Live location sharing, Link-Up controls, and messaging have been permanently disabled.'
+                            : 'New messages can no longer be sent.'}
+                    </p>
                 </section>
             )}
         </AppShell>

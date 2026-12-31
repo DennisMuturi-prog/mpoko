@@ -1,6 +1,7 @@
 import { Link, useForm } from '@inertiajs/react';
 import { type FormEvent, useState } from 'react';
 
+import { SafetyActions } from '@/components/SafetyActions';
 import { AppShell } from '@/layouts/AppShell';
 import type { DiscoveredWorkerProfile, PokeEligibility, WorkerAvailability } from '@/types/mpoko';
 
@@ -148,6 +149,15 @@ export default function WorkerProfile({ worker, pokeEligibility, backToScanUrl }
                             <p className="mt-1.5 text-sm leading-6 whitespace-pre-line text-zinc-200">{worker.bio}</p>
                         </div>
                     )}
+
+                    <div className="flex items-center justify-between gap-2 border-t border-zinc-800 pt-3">
+                        <span className="text-[11px] font-medium text-zinc-500">Safety controls</span>
+                        <SafetyActions
+                            targetUserId={worker.worker_id}
+                            targetDisplayName={worker.display_name}
+                            compact
+                        />
+                    </div>
                 </div>
             </section>
 

@@ -8,6 +8,7 @@ import (
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
+	"app/actions"
 	"app/models"
 )
 
@@ -44,7 +45,16 @@ func authorizeConversationChannel(r *web.Request, user *models.User) (bool, erro
 		return false, err
 	}
 
-	return conv.IsParticipant(user.ID) && conv.Status != models.ConversationBlocked, nil
+	if !conv.IsParticipant(user.ID) || conv.Status == models.ConversationBlocked {
+		return false, nil
+	}
+
+	blocked, err := actions.IsBlockedBetween(r, conv.WorkerID, conv.EnjoyerID)
+	if err != nil {
+		return false, err
+	}
+
+	return !blocked, nil
 }
 
 func authorizeLinkUpLocationChannel(r *web.Request, user *models.User) (bool, error) {
@@ -73,5 +83,26 @@ func authorizeLinkUpLocationChannel(r *web.Request, user *models.User) (bool, er
 		return false, nil
 	}
 
-	return linkUp.LocationSharingActive, nil
+	if !linkUp.LocationSharingActive {
+		return false, nil
+	}
+
+	blocked, err := actions.IsBlockedBetween(r, linkUp.WorkerID, linkUp.EnjoyerID)
+	if err != nil {
+		return false, err
+	}
+	if blocked {
+		return false, nil
+	}
+
+	conv, err := model.Find[models.Conversation](r, linkUp.ConversationID)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return false, nil
+		}
+
+		return false, err
+	}
+
+	return conv.Status != models.ConversationBlocked, nil
 }

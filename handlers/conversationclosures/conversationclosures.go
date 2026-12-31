@@ -22,7 +22,7 @@ func Store(r *web.Request) *web.Response {
 		switch {
 		case errors.Is(err, actions.ErrConversationNotFound):
 			return web.Abort(http.StatusNotFound)
-		case errors.Is(err, actions.ErrConversationForbidden):
+		case errors.Is(err, actions.ErrConversationForbidden), errors.Is(err, actions.ErrUserBlocked):
 			return web.Abort(http.StatusForbidden)
 		case errors.Is(err, actions.ErrConversationClosed):
 			return web.Invalid("conversation", "This Conversation is already closed.")

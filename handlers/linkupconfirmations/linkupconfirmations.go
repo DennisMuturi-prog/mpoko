@@ -22,7 +22,7 @@ func Store(r *web.Request) *web.Response {
 		switch {
 		case errors.Is(err, actions.ErrLinkUpNotFound), errors.Is(err, actions.ErrConversationNotFound):
 			return web.Abort(http.StatusNotFound)
-		case errors.Is(err, actions.ErrLinkUpForbidden):
+		case errors.Is(err, actions.ErrLinkUpForbidden), errors.Is(err, actions.ErrUserBlocked):
 			return web.Abort(http.StatusForbidden)
 		case errors.Is(err, actions.ErrConversationClosed):
 			return web.Invalid("link_up", "This Conversation is closed and can no longer confirm a Link-Up.")

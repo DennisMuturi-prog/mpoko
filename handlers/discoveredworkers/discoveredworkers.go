@@ -92,6 +92,15 @@ func Show(r *web.Request) *web.Response {
 		return web.Abort(http.StatusNotFound)
 	}
 
+	enjoyer := models.CurrentUser(r)
+	blocked, err := actions.IsBlockedBetween(r, enjoyer.ID, target.ID)
+	if err != nil {
+		return web.Fail(err)
+	}
+	if blocked {
+		return web.Abort(http.StatusNotFound)
+	}
+
 	profile, err := model.Query[models.SexWorkerProfile]().
 		WhereEq("user_id", target.ID).
 		First(r)
@@ -179,7 +188,6 @@ func Show(r *web.Request) *web.Response {
 		age = max(0, now.Year()-*profile.VerifiedBirthYear)
 	}
 
-	enjoyer := models.CurrentUser(r)
 	pokeEligibility, err := actions.CheckPokeEligibility(r, enjoyer.ID, target.ID, profile.Availability)
 	if err != nil {
 		return web.Fail(err)

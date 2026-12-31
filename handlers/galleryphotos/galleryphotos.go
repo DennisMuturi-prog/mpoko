@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 
+	"go.laravel.com/db"
 	"go.laravel.com/model"
 	"go.laravel.com/storage"
 	"go.laravel.com/validation"
@@ -30,6 +31,26 @@ func Show(r *web.Request) *web.Response {
 	photo, err := model.FromRoute[models.GalleryPhoto](r, "photo")
 	if err != nil {
 		return web.Fail(err)
+	}
+
+	profile, err := model.Find[models.SexWorkerProfile](r, photo.SexWorkerProfileID)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return web.Abort(http.StatusNotFound)
+		}
+
+		return web.Fail(err)
+	}
+
+	viewer := models.CurrentUser(r)
+	if viewer.ID != profile.UserID {
+		blocked, err := actions.IsBlockedBetween(r, viewer.ID, profile.UserID)
+		if err != nil {
+			return web.Fail(err)
+		}
+		if blocked {
+			return web.Abort(http.StatusNotFound)
+		}
 	}
 
 	return web.DiskFile(storage.From(r), photo.StoragePath).

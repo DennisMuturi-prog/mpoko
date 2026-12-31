@@ -12,6 +12,7 @@ import (
 type PokeCreated struct {
 	ID                        int64             `json:"id"`
 	WorkerID                  int64             `json:"-"`
+	EnjoyerID                 int64             `json:"enjoyer_id"`
 	DisplayName               string            `json:"display_name"`
 	Age                       int               `json:"age"`
 	RatingAverage             *float64          `json:"rating_average"`

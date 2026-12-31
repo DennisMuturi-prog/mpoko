@@ -53,6 +53,13 @@ func SendMessage(ctx context.Context, sender *models.User, conversationID int64,
 		if !conv.IsParticipant(sender.ID) {
 			return ErrConversationForbidden
 		}
+		blocked, err := IsBlockedBetween(ctx, conv.WorkerID, conv.EnjoyerID)
+		if err != nil {
+			return err
+		}
+		if blocked || conv.Status == models.ConversationBlocked {
+			return ErrUserBlocked
+		}
 		if conv.Status != models.ConversationOpen {
 			return ErrConversationClosed
 		}
@@ -115,6 +122,13 @@ func CloseConversation(ctx context.Context, actor *models.User, conversationID i
 
 		if !conv.IsParticipant(actor.ID) {
 			return ErrConversationForbidden
+		}
+		blocked, err := IsBlockedBetween(ctx, conv.WorkerID, conv.EnjoyerID)
+		if err != nil {
+			return err
+		}
+		if blocked || conv.Status == models.ConversationBlocked {
+			return ErrUserBlocked
 		}
 		if conv.Status != models.ConversationOpen {
 			return ErrConversationClosed

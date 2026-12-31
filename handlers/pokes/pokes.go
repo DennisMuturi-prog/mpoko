@@ -82,6 +82,15 @@ func Index(r *web.Request) *web.Response {
 			"c.id as conversation_id",
 		).
 		WhereEq("p.enjoyer_id", user.ID).
+		WhereNotExists(
+			db.Table("blocks as b").
+				WhereGroup(func(q *db.Query) *db.Query {
+					return q.WhereEq("b.blocker_id", user.ID).WhereColumn("b.blocked_id", "=", "p.worker_id")
+				}).
+				OrWhereGroup(func(q *db.Query) *db.Query {
+					return q.WhereColumn("b.blocker_id", "=", "p.worker_id").WhereEq("b.blocked_id", user.ID)
+				}),
+		).
 		OrderByDesc("p.created_at").
 		OrderByDesc("p.id").
 		Get[sentPokeRow](r)
@@ -133,6 +142,8 @@ func Store(r *web.Request) *web.Response {
 		switch {
 		case errors.Is(err, actions.ErrTargetWorkerNotFound):
 			return web.Abort(http.StatusNotFound)
+		case errors.Is(err, actions.ErrUserBlocked):
+			return web.Abort(http.StatusForbidden)
 		case errors.Is(err, actions.ErrPokeNoteTooLong):
 			return web.Invalid("note", "Your Poke note may not exceed 200 characters.")
 		case errors.Is(err, actions.ErrTargetWorkerUnavailable):

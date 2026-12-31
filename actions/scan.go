@@ -215,6 +215,15 @@ func ScanNearbyWorkers(ctx context.Context, params ScanParams) ([]ScanResultCard
 		WhereNe("u.id", params.ViewerID).
 		WhereBetween("p.presence_lat", minLat, maxLat)
 
+	blockSub := db.Table("blocks as b").
+		WhereGroup(func(q *db.Query) *db.Query {
+			return q.WhereEq("b.blocker_id", params.ViewerID).WhereColumn("b.blocked_id", "=", "u.id")
+		}).
+		OrWhereGroup(func(q *db.Query) *db.Query {
+			return q.WhereColumn("b.blocker_id", "=", "u.id").WhereEq("b.blocked_id", params.ViewerID)
+		})
+	inner = inner.WhereNotExists(blockSub)
+
 	if useLngBounds {
 		inner = inner.WhereBetween("p.presence_lng", minLng, maxLng)
 	}

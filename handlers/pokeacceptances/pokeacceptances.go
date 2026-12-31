@@ -22,7 +22,7 @@ func Store(r *web.Request) *web.Response {
 		switch {
 		case errors.Is(err, actions.ErrPokeNotFound):
 			return web.Abort(http.StatusNotFound)
-		case errors.Is(err, actions.ErrPokeForbidden):
+		case errors.Is(err, actions.ErrPokeForbidden), errors.Is(err, actions.ErrUserBlocked):
 			return web.Abort(http.StatusForbidden)
 		case errors.Is(err, actions.ErrPokeExpired):
 			return web.Invalid("poke", "This Poke has expired and can no longer be accepted.")

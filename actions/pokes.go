@@ -51,6 +51,18 @@ type workerServiceNameRow struct {
 }
 
 func CheckPokeEligibility(ctx context.Context, enjoyerID, workerUserID int64, workerAvailability models.WorkerAvailability) (PokeEligibility, error) {
+	blocked, err := IsBlockedBetween(ctx, enjoyerID, workerUserID)
+	if err != nil {
+		return PokeEligibility{}, err
+	}
+	if blocked {
+		return PokeEligibility{
+			CanPoke: false,
+			Code:    "blocked",
+			Reason:  "You cannot send a Poke to this user.",
+		}, nil
+	}
+
 	now := date.Now(ctx).UTC()
 
 	openConv, err := model.Query[models.Conversation]().
@@ -155,6 +167,14 @@ func SendPoke(ctx context.Context, enjoyer *models.User, workerUserID int64, ser
 		return models.Poke{}, ErrTargetWorkerNotFound
 	}
 
+	blocked, err := IsBlockedBetween(ctx, enjoyer.ID, target.ID)
+	if err != nil {
+		return models.Poke{}, err
+	}
+	if blocked {
+		return models.Poke{}, ErrUserBlocked
+	}
+
 	profile, err := model.Query[models.SexWorkerProfile]().
 		WhereEq("user_id", target.ID).
 		First(ctx)
@@ -196,6 +216,14 @@ func SendPoke(ctx context.Context, enjoyer *models.User, workerUserID int64, ser
 	var created models.Poke
 	err = db.Transaction(ctx, func(ctx context.Context) error {
 		now := date.Now(ctx).UTC()
+
+		blocked, err := IsBlockedBetween(ctx, enjoyer.ID, target.ID)
+		if err != nil {
+			return err
+		}
+		if blocked {
+			return ErrUserBlocked
+		}
 
 		if _, err := db.Table("pokes").
 			WhereEq("enjoyer_id", enjoyer.ID).
@@ -275,6 +303,7 @@ func SendPoke(ctx context.Context, enjoyer *models.User, workerUserID int64, ser
 		if err := event.Dispatch(ctx, events.PokeCreated{
 			ID:                        created.ID,
 			WorkerID:                  created.WorkerID,
+			EnjoyerID:                 created.EnjoyerID,
 			DisplayName:               enjoyer.DisplayName,
 			Age:                       enjoyer.Age(now),
 			RatingAverage:             ratingAgg.Average,
@@ -391,6 +420,13 @@ func AcceptPoke(ctx context.Context, worker *models.User, pokeID int64) (models.
 		if poke.WorkerID != worker.ID {
 			return ErrPokeForbidden
 		}
+		blocked, err := IsBlockedBetween(ctx, poke.WorkerID, poke.EnjoyerID)
+		if err != nil {
+			return err
+		}
+		if blocked {
+			return ErrUserBlocked
+		}
 		if poke.Status != models.PokePending {
 			return ErrPokeNotPending
 		}
@@ -469,6 +505,13 @@ func DeclinePoke(ctx context.Context, worker *models.User, pokeID int64) (models
 
 		if poke.WorkerID != worker.ID {
 			return ErrPokeForbidden
+		}
+		blocked, err := IsBlockedBetween(ctx, poke.WorkerID, poke.EnjoyerID)
+		if err != nil {
+			return err
+		}
+		if blocked {
+			return ErrUserBlocked
 		}
 		if poke.Status != models.PokePending {
 			return ErrPokeNotPending
