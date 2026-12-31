@@ -32,7 +32,7 @@ function seeded(seed: number) {
     };
 }
 
-function layTile(): { bars: Bar[]; waits: Wait[] } { 
+function layTile(): { bars: Bar[]; waits: Wait[] } {
     const random = seeded(7);
     const between = (min: number, max: number) => Math.round(min + random() * (max - min));
     const bars: Bar[] = [];
