@@ -29,6 +29,19 @@ function formatKes(amount: number): string {
     return `KES ${amount.toLocaleString('en-KE')}`;
 }
 
+function formatRatingDate(iso: string): string {
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) {
+        return '';
+    }
+
+    return date.toLocaleDateString('en-KE', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+    });
+}
+
 export default function WorkerProfile({ worker, pokeEligibility, backToScanUrl }: Props) {
     const [activePhotoIndex, setActivePhotoIndex] = useState(0);
     const activePhoto = worker.gallery_photos[activePhotoIndex] ?? worker.gallery_photos[0] ?? null;
@@ -124,7 +137,7 @@ export default function WorkerProfile({ worker, pokeEligibility, backToScanUrl }
                         </div>
                         <p className="mt-1 text-xs text-zinc-400">
                             {worker.rating_count > 0 && worker.rating_average !== null
-                                ? `${worker.rating_average.toFixed(1)} average across ${worker.rating_count} ${worker.rating_count === 1 ? 'Rating' : 'Ratings'}`
+                                ? `★ ${worker.rating_average.toFixed(1)} average across ${worker.rating_count} ${worker.rating_count === 1 ? 'Rating' : 'Ratings'}`
                                 : 'No Ratings yet — Ratings are shared mutually after completed Link-Ups.'}
                         </p>
                     </div>
@@ -272,13 +285,50 @@ export default function WorkerProfile({ worker, pokeEligibility, backToScanUrl }
                 )}
             </section>
 
-            <section className="rounded-2xl border border-zinc-800/80 bg-zinc-900/60 p-4">
-                <h2 className="text-sm font-semibold text-white">Ratings</h2>
-                <p className="mt-1 text-xs leading-5 text-zinc-400">
-                    {worker.rating_count > 0 && worker.rating_average !== null
-                        ? `${worker.rating_average.toFixed(1)} / 5 from ${worker.rating_count} completed Link-Ups.`
-                        : 'No Ratings yet. Verified Ratings appear here after completed Link-Ups.'}
-                </p>
+            <section className="space-y-3 rounded-2xl border border-zinc-800/80 bg-zinc-900/60 p-4">
+                <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-sm font-semibold text-white">Ratings</h2>
+                    {worker.rating_count > 0 && worker.rating_average !== null && (
+                        <span className="rounded-full border border-amber-400/30 bg-amber-400/10 px-2.5 py-0.5 text-xs font-semibold text-amber-200">
+                            &#9733; {worker.rating_average.toFixed(1)} ({worker.rating_count}{' '}
+                            {worker.rating_count === 1 ? 'Rating' : 'Ratings'})
+                        </span>
+                    )}
+                </div>
+
+                {worker.rating_count === 0 || worker.rating_average === null ? (
+                    <p className="text-xs leading-5 text-zinc-400">
+                        No Ratings yet. Verified Ratings appear here after completed Link-Ups.
+                    </p>
+                ) : (
+                    <ul className="space-y-2.5">
+                        {worker.ratings.map((rating) => (
+                            <li
+                                key={rating.id}
+                                className="space-y-1.5 rounded-xl border border-zinc-800 bg-zinc-950/80 p-3"
+                            >
+                                <div className="flex items-center justify-between gap-2">
+                                    <span className="text-xs font-semibold text-white">
+                                        {rating.rater_display_name}
+                                    </span>
+                                    <div className="flex items-center gap-2">
+                                        <span className="text-xs font-semibold text-amber-300">
+                                            &#9733; {rating.score}/5
+                                        </span>
+                                        <span className="text-[11px] text-zinc-500">
+                                            {formatRatingDate(rating.created_at)}
+                                        </span>
+                                    </div>
+                                </div>
+                                {rating.comment.trim() !== '' && (
+                                    <p className="text-xs leading-5 whitespace-pre-line text-zinc-300">
+                                        {rating.comment}
+                                    </p>
+                                )}
+                            </li>
+                        ))}
+                    </ul>
+                )}
             </section>
         </AppShell>
     );

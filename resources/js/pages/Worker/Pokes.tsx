@@ -191,7 +191,7 @@ export default function WorkerPokes({ pokes: initialPokes }: Props) {
                                         <p className="text-[11px] text-zinc-500">Rating</p>
                                         <p className="mt-0.5 text-xs font-semibold text-zinc-100">
                                             {poke.rating_count > 0 && poke.rating_average !== null
-                                                ? `${poke.rating_average.toFixed(1)} (${poke.rating_count})`
+                                                ? `★ ${poke.rating_average.toFixed(1)} (${poke.rating_count})`
                                                 : 'New'}
                                         </p>
                                     </div>

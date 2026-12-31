@@ -266,13 +266,19 @@ func SendPoke(ctx context.Context, enjoyer *models.User, workerUserID int64, ser
 		}
 		stats := statsMap[enjoyer.ID]
 
+		ratingsMap, err := RatingAggregatesForUsers(ctx, []int64{enjoyer.ID})
+		if err != nil {
+			return err
+		}
+		ratingAgg := ratingsMap[enjoyer.ID]
+
 		if err := event.Dispatch(ctx, events.PokeCreated{
 			ID:                        created.ID,
 			WorkerID:                  created.WorkerID,
 			DisplayName:               enjoyer.DisplayName,
 			Age:                       enjoyer.Age(now),
-			RatingAverage:             nil,
-			RatingCount:               0,
+			RatingAverage:             ratingAgg.Average,
+			RatingCount:               ratingAgg.Count,
 			CompletedLinkUpsCount:     stats.CompletedLinkUpsCount,
 			EnRouteCancellationsCount: stats.EnRouteCancellationsCount,
 			ServiceID:                 created.ServiceID,

@@ -55,6 +55,13 @@ type ConversationDetail struct {
 	Poke          PokeContext               `json:"poke"`
 }
 
+type MyRatingSummary struct {
+	ID        int64     `json:"id"`
+	Score     int       `json:"score"`
+	Comment   string    `json:"comment"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
 type LinkUpItem struct {
 	ID                       int64               `json:"id"`
 	ConversationID           int64               `json:"conversation_id"`
@@ -75,6 +82,8 @@ type LinkUpItem struct {
 	CancelledAt              *time.Time          `json:"cancelled_at"`
 	LocationSharingActive    bool                `json:"location_sharing_active"`
 	LocationSharingStartedAt *time.Time          `json:"location_sharing_started_at"`
+	CanRate                  bool                `json:"can_rate"`
+	MyRating                 *MyRatingSummary    `json:"my_rating"`
 	CreatedAt                time.Time           `json:"created_at"`
 	UpdatedAt                time.Time           `json:"updated_at"`
 }
@@ -361,10 +370,44 @@ func Show(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	completedLinkUpIDs := make([]int64, 0, len(linkUpRows))
+	for _, row := range linkUpRows {
+		if row.Status == models.LinkUpCompleted {
+			completedLinkUpIDs = append(completedLinkUpIDs, row.ID)
+		}
+	}
+
+	myRatingsByLinkUp := make(map[int64]MyRatingSummary, len(completedLinkUpIDs))
+	if len(completedLinkUpIDs) > 0 {
+		myRatings, err := model.Query[models.Rating]().
+			WhereIn("link_up_id", completedLinkUpIDs).
+			WhereEq("rater_id", user.ID).
+			Get(r)
+		if err != nil {
+			return web.Fail(err)
+		}
+
+		for _, rating := range myRatings {
+			myRatingsByLinkUp[rating.LinkUpID] = MyRatingSummary{
+				ID:        rating.ID,
+				Score:     rating.Score,
+				Comment:   rating.Comment,
+				CreatedAt: rating.CreatedAt,
+			}
+		}
+	}
+
 	linkUps := make([]LinkUpItem, 0, len(linkUpRows))
 	var activeOrLatestLinkUp *LinkUpItem
 	var hasActiveLinkUp bool
 	for _, row := range linkUpRows {
+		var myRating *MyRatingSummary
+		if existing, ok := myRatingsByLinkUp[row.ID]; ok {
+			copyRating := existing
+			myRating = &copyRating
+		}
+		canRate := row.Status == models.LinkUpCompleted && myRating == nil
+
 		item := LinkUpItem{
 			ID:                       row.ID,
 			ConversationID:           row.ConversationID,
@@ -385,6 +428,8 @@ func Show(r *web.Request) *web.Response {
 			CancelledAt:              row.CancelledAt,
 			LocationSharingActive:    row.LocationSharingActive,
 			LocationSharingStartedAt: row.LocationSharingStartedAt,
+			CanRate:                  canRate,
+			MyRating:                 myRating,
 			CreatedAt:                row.CreatedAt,
 			UpdatedAt:                row.UpdatedAt,
 		}

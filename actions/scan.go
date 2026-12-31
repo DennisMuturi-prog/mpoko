@@ -251,8 +251,15 @@ func ScanNearbyWorkers(ctx context.Context, params ScanParams) ([]ScanResultCard
 	}
 
 	profileIDs := make([]int64, len(rows))
+	workerIDs := make([]int64, len(rows))
 	for i, row := range rows {
 		profileIDs[i] = row.ProfileID
+		workerIDs[i] = row.WorkerID
+	}
+
+	ratingsByWorker, err := RatingAggregatesForUsers(ctx, workerIDs)
+	if err != nil {
+		return nil, err
 	}
 
 	covers, err := model.Query[models.GalleryPhoto]().
@@ -323,6 +330,8 @@ func ScanNearbyWorkers(ctx context.Context, params ScanParams) ([]ScanResultCard
 			workerServices = []ScanServiceSummary{}
 		}
 
+		ratingAgg := ratingsByWorker[row.WorkerID]
+
 		cards = append(cards, ScanResultCard{
 			WorkerID:              row.WorkerID,
 			DisplayName:           row.DisplayName,
@@ -335,8 +344,8 @@ func ScanNearbyWorkers(ctx context.Context, params ScanParams) ([]ScanResultCard
 			ZoneRadiusM:           FuzzyZoneRadiusM,
 			MinRateKES:            minRate,
 			Services:              workerServices,
-			RatingAverage:         nil,
-			RatingCount:           0,
+			RatingAverage:         ratingAgg.Average,
+			RatingCount:           ratingAgg.Count,
 		})
 	}
 

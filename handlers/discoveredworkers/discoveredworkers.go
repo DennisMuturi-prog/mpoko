@@ -63,6 +63,7 @@ type DiscoveredWorkerProfile struct {
 	Services              []WorkerServiceDTO        `json:"services"`
 	RatingAverage         *float64                  `json:"rating_average"`
 	RatingCount           int                       `json:"rating_count"`
+	Ratings               []actions.RatingView      `json:"ratings"`
 }
 
 type workerServiceRow struct {
@@ -184,6 +185,17 @@ func Show(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	ratingAggMap, err := actions.RatingAggregatesForUsers(r, []int64{target.ID})
+	if err != nil {
+		return web.Fail(err)
+	}
+	ratingAgg := ratingAggMap[target.ID]
+
+	recentRatings, err := actions.RecentRatingsForUser(r, target.ID, 10)
+	if err != nil {
+		return web.Fail(err)
+	}
+
 	return inertia.Render("Enjoyer/WorkerProfile", inertia.Props{
 		"worker": DiscoveredWorkerProfile{
 			WorkerID:              target.ID,
@@ -195,8 +207,9 @@ func Show(r *web.Request) *web.Response {
 			DistanceLabel:         distLabel,
 			GalleryPhotos:         galleryPhotos,
 			Services:              workerServices,
-			RatingAverage:         nil,
-			RatingCount:           0,
+			RatingAverage:         ratingAgg.Average,
+			RatingCount:           ratingAgg.Count,
+			Ratings:               recentRatings,
 		},
 		"pokeEligibility": pokeEligibility,
 		"backToScanUrl":   buildBackToScanURL(query),

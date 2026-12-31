@@ -381,7 +381,7 @@ export default function Scan({ services, results, hasLocation, filters }: Props)
                                         </h3>
                                         <p className="mt-0.5 text-xs text-zinc-400">
                                             {card.rating_count > 0 && card.rating_average !== null
-                                                ? `${card.rating_average.toFixed(1)} (${card.rating_count} ${card.rating_count === 1 ? 'Rating' : 'Ratings'})`
+                                                ? `★ ${card.rating_average.toFixed(1)} (${card.rating_count} ${card.rating_count === 1 ? 'Rating' : 'Ratings'})`
                                                 : 'No Ratings yet'}
                                         </p>
                                     </div>

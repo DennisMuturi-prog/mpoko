@@ -115,6 +115,14 @@ export interface DiscoveredWorkerService {
     note: string;
 }
 
+export interface RatingView {
+    id: number;
+    rater_display_name: string;
+    score: number;
+    comment: string;
+    created_at: string;
+}
+
 export interface DiscoveredWorkerProfile {
     worker_id: number;
     display_name: string;
@@ -127,6 +135,7 @@ export interface DiscoveredWorkerProfile {
     services: DiscoveredWorkerService[];
     rating_average: number | null;
     rating_count: number;
+    ratings: RatingView[];
 }
 
 export type PokeStatus = 'pending' | 'accepted' | 'declined' | 'withdrawn' | 'expired';
@@ -227,6 +236,13 @@ export type LinkUpStatus =
     | 'withdrawn'
     | 'cancelled';
 
+export interface MyRatingSummary {
+    id: number;
+    score: number;
+    comment: string;
+    created_at: string;
+}
+
 export interface LinkUpItem {
     id: number;
     conversation_id: number;
@@ -247,6 +263,8 @@ export interface LinkUpItem {
     cancelled_at: string | null;
     location_sharing_active: boolean;
     location_sharing_started_at: string | null;
+    can_rate: boolean;
+    my_rating: MyRatingSummary | null;
     created_at: string;
     updated_at: string;
 }
@@ -306,7 +324,7 @@ export interface ConversationClosedPayload {
     closed_at: string | null;
 }
 
-export interface LinkUpUpdatedPayload extends LinkUpItem {
+export interface LinkUpUpdatedPayload extends Omit<LinkUpItem, 'can_rate' | 'my_rating'> {
     worker_availability: WorkerAvailability;
     conversation_grace_closes_at: string | null;
 }

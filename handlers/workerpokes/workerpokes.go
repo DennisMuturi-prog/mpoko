@@ -85,6 +85,11 @@ func Index(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	ratingsMap, err := actions.RatingAggregatesForUsers(r, enjoyerIDs)
+	if err != nil {
+		return web.Fail(err)
+	}
+
 	items := make([]IncomingPokeItem, 0, len(rows))
 	for _, row := range rows {
 		status := row.Status
@@ -98,12 +103,13 @@ func Index(r *web.Request) *web.Response {
 		}
 
 		stats := statsMap[row.EnjoyerID]
+		ratingAgg := ratingsMap[row.EnjoyerID]
 		items = append(items, IncomingPokeItem{
 			ID:                        row.ID,
 			DisplayName:               row.DisplayName,
 			Age:                       age,
-			RatingAverage:             nil,
-			RatingCount:               0,
+			RatingAverage:             ratingAgg.Average,
+			RatingCount:               ratingAgg.Count,
 			CompletedLinkUpsCount:     stats.CompletedLinkUpsCount,
 			EnRouteCancellationsCount: stats.EnRouteCancellationsCount,
 			ServiceID:                 row.ServiceID,

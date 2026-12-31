@@ -225,6 +225,11 @@ export default function ConversationsShow({
         agreed_rate_kes: initialDefaults.rate,
         meeting_note: '',
     });
+    const ratingForm = useForm<{ score: number; comment: string }>({
+        score: 0,
+        comment: '',
+    });
+    const ratingFormErrors = ratingForm.errors as Partial<Record<'score' | 'comment' | 'rating', string>>;
 
     useEffect(() => {
         setConversation(initialConversation);
@@ -314,7 +319,15 @@ export default function ConversationsShow({
                 ...item
             } = payload;
 
-            setLinkUp(item);
+            setLinkUp((current) => {
+                const preservedMyRating = current && current.id === item.id ? current.my_rating : null;
+
+                return {
+                    ...item,
+                    my_rating: item.status === 'completed' ? preservedMyRating : null,
+                    can_rate: item.status === 'completed' && preservedMyRating === null,
+                };
+            });
             const active = isActiveStatus(item.status);
             setHasActiveLinkUp(active);
             setGraceClosesAt(nextGrace);
@@ -523,6 +536,20 @@ export default function ConversationsShow({
             onSuccess: () => {
                 setShowProposeForm(false);
                 proposeForm.setData('meeting_note', '');
+            },
+        });
+    };
+
+    const handleSubmitRating = (event: FormEvent) => {
+        event.preventDefault();
+        if (!linkUp || linkUp.status !== 'completed' || linkUp.my_rating !== null || ratingForm.data.score < 1) {
+            return;
+        }
+
+        ratingForm.post(`/link-ups/${linkUp.id}/ratings`, {
+            preserveScroll: true,
+            onSuccess: () => {
+                ratingForm.reset();
             },
         });
     };
@@ -1268,6 +1295,106 @@ export default function ConversationsShow({
                                     </p>
                                 )}
                             </div>
+                        )}
+
+                        {linkUp.status === 'completed' && linkUp.my_rating !== null && (
+                            <div className="space-y-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3">
+                                <div className="flex items-center justify-between gap-2">
+                                    <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-xs font-semibold text-emerald-200">
+                                        &#9733; Rating submitted ({linkUp.my_rating.score}/5)
+                                    </span>
+                                </div>
+                                {linkUp.my_rating.comment.trim() !== '' && (
+                                    <p className="text-xs leading-5 text-emerald-100/90">{linkUp.my_rating.comment}</p>
+                                )}
+                            </div>
+                        )}
+
+                        {linkUp.status === 'completed' && linkUp.my_rating === null && linkUp.can_rate && (
+                            <form
+                                onSubmit={handleSubmitRating}
+                                className="space-y-3 rounded-xl border border-amber-500/30 bg-zinc-900/80 p-3.5"
+                            >
+                                <div>
+                                    <h3 className="text-xs font-semibold tracking-wide text-amber-200 uppercase">
+                                        Rate Your Counterpart
+                                    </h3>
+                                    <p className="mt-0.5 text-xs text-zinc-400">
+                                        Share a Rating for {conversation.counterpart.display_name} after your completed
+                                        Link-Up.
+                                    </p>
+                                </div>
+
+                                {(ratingFormErrors.rating || pageErrors.rating) && (
+                                    <div
+                                        role="alert"
+                                        className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-200"
+                                    >
+                                        {ratingFormErrors.rating ?? pageErrors.rating}
+                                    </div>
+                                )}
+
+                                <div className="space-y-1.5">
+                                    <div className="flex items-center gap-2" role="group" aria-label="Select Rating">
+                                        {[1, 2, 3, 4, 5].map((value) => {
+                                            const selected = ratingForm.data.score >= value;
+                                            return (
+                                                <button
+                                                    key={value}
+                                                    type="button"
+                                                    aria-label={`Rate ${value} out of 5`}
+                                                    aria-pressed={ratingForm.data.score === value}
+                                                    onClick={() => ratingForm.setData('score', value)}
+                                                    className={`flex h-9 w-11 items-center justify-center gap-1 rounded-lg border text-xs font-semibold transition ${
+                                                        selected
+                                                            ? 'border-amber-400 bg-amber-400/20 text-amber-200'
+                                                            : 'border-zinc-700 bg-zinc-950 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
+                                                    }`}
+                                                >
+                                                    <span aria-hidden="true">&#9733;</span>
+                                                    <span>{value}</span>
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                    {ratingFormErrors.score && (
+                                        <p className="text-xs text-rose-300">{ratingFormErrors.score}</p>
+                                    )}
+                                </div>
+
+                                <div className="space-y-1">
+                                    <div className="flex items-center justify-between">
+                                        <label htmlFor="rating-comment" className="text-xs font-medium text-zinc-300">
+                                            Comment (optional)
+                                        </label>
+                                        <span className="text-[11px] text-zinc-500">
+                                            {ratingForm.data.comment.length}/500
+                                        </span>
+                                    </div>
+                                    <textarea
+                                        id="rating-comment"
+                                        rows={2}
+                                        maxLength={500}
+                                        value={ratingForm.data.comment}
+                                        onChange={(e) => ratingForm.setData('comment', e.target.value)}
+                                        placeholder="Share a brief note about your Link-Up experience..."
+                                        className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400 focus:outline-none"
+                                    />
+                                    {ratingFormErrors.comment && (
+                                        <p className="text-xs text-rose-300">{ratingFormErrors.comment}</p>
+                                    )}
+                                </div>
+
+                                <div className="flex justify-end">
+                                    <button
+                                        type="submit"
+                                        disabled={ratingForm.processing || ratingForm.data.score < 1}
+                                        className="rounded-lg bg-amber-400 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-50"
+                                    >
+                                        {ratingForm.processing ? 'Submitting...' : 'Submit Rating'}
+                                    </button>
+                                </div>
+                            </form>
                         )}
                     </div>
                 )}
