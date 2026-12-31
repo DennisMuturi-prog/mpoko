@@ -4,6 +4,7 @@ import (
 	laravel "go.laravel.com"
 	"go.laravel.com/auth"
 	"go.laravel.com/config"
+	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/db/postgres"
 	"go.laravel.com/inertia"
@@ -19,6 +20,7 @@ import (
 	"app/resources"
 	"app/routes"
 	"app/services"
+	"app/support/authguard"
 )
 
 func Options() laravel.Options {
@@ -33,9 +35,12 @@ func Options() laravel.Options {
 			m.Web.Append(auth.Session[models.User]{})
 
 			m.Web.Append(inertia.Middleware{
-				Share:     share,
-				ErrorPage: "Error",
+				Share:          share,
+				ErrorPage:      "Error",
+				EncryptHistory: true,
 			})
+
+			m.Web.Append(authguard.RejectSuspended{})
 		},
 		Views: resources.Views,
 
@@ -54,8 +59,20 @@ func Options() laravel.Options {
 }
 
 func share(r *web.Request) (inertia.Props, error) {
+	var authUser *models.AuthUser
+	if user := models.CurrentUser(r); user != nil && !user.IsSuspended() {
+		summary := user.AuthUser(date.Now(r))
+		authUser = &summary
+	}
+
 	return inertia.Props{
-		"name":   config.From(r).App.Name,
-		"status": r.Session().Get("status"),
+		"name": config.From(r).App.Name,
+		"auth": map[string]any{
+			"user": authUser,
+		},
+		"flash": map[string]any{
+			"status": r.Session().Get("status"),
+			"error":  r.Session().Get("error"),
+		},
 	}, nil
 }
