@@ -42,5 +42,7 @@ type SexWorkerProfile struct {
 	CreatedAt                  time.Time          `json:"created_at"`
 	UpdatedAt                  time.Time          `json:"updated_at"`
 
-	User *User `json:"user,omitzero" model:"belongs_to"`
+	User           *User           `json:"user,omitzero" model:"belongs_to"`
+	WorkerServices []WorkerService `json:"worker_services,omitzero" model:"has_many"`
+	GalleryPhotos  []GalleryPhoto  `json:"gallery_photos,omitzero" model:"has_many"`
 }

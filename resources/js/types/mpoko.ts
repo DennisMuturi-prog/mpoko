@@ -39,3 +39,35 @@ export interface SexWorkerProfile {
     created_at: string;
     updated_at: string;
 }
+
+export interface Service {
+    id: number;
+    name: string;
+    slug: string;
+    active: boolean;
+    sort_order: number;
+}
+
+export interface WorkerService {
+    id: number;
+    sex_worker_profile_id: number;
+    service_id: number;
+    rate_kes: number;
+    note: string;
+    active: boolean;
+}
+
+export interface GalleryPhoto {
+    id: number;
+    url: string;
+    mime_type: string;
+    is_cover: boolean;
+    sort_order: number;
+}
+
+export interface WorkerDashboardChecklist {
+    has_display_name: boolean;
+    has_cover_photo: boolean;
+    enabled_services_count: number;
+    gallery_photos_count: number;
+}

@@ -1,10 +1,11 @@
 import { Form, Link } from '@inertiajs/react';
 
 import { AppShell } from '@/layouts/AppShell';
-import type { SexWorkerProfile, VerificationStatus, WorkerAvailability } from '@/types/mpoko';
+import type { SexWorkerProfile, VerificationStatus, WorkerAvailability, WorkerDashboardChecklist } from '@/types/mpoko';
 
 interface Props {
     profile: SexWorkerProfile;
+    checklist: WorkerDashboardChecklist;
     fakeVerificationUrl?: string | null;
 }
 
@@ -64,7 +65,7 @@ function formatVerifiedDate(isoDate: string | null): string | null {
     });
 }
 
-export default function Dashboard({ profile, fakeVerificationUrl }: Props) {
+export default function Dashboard({ profile, checklist, fakeVerificationUrl }: Props) {
     const isUnderageLocked = profile.verification_locked_underage;
     const verification = isUnderageLocked
         ? {
@@ -75,6 +76,8 @@ export default function Dashboard({ profile, fakeVerificationUrl }: Props) {
     const availability = availabilityBadge[profile.availability];
     const isVerified = profile.verification_status === 'verified';
     const verifiedDate = formatVerifiedDate(profile.verified_at);
+    const hasServices = checklist.enabled_services_count > 0;
+    const hasCoverPhoto = checklist.has_cover_photo;
 
     return (
         <AppShell title="Sex Worker Dashboard">
@@ -187,19 +190,39 @@ export default function Dashboard({ profile, fakeVerificationUrl }: Props) {
             </section>
 
             <section className="rounded-2xl border border-zinc-800/80 bg-zinc-900/60 p-4">
-                <h1 className="text-sm font-semibold text-white">Getting Started Checklist</h1>
-                <p className="mt-1 text-xs text-zinc-400">
-                    Finish each step to start receiving Pokes and confirming Link-Ups.
-                </p>
+                <div className="flex items-center justify-between gap-3">
+                    <div>
+                        <h1 className="text-sm font-semibold text-white">Getting Started Checklist</h1>
+                        <p className="mt-1 text-xs text-zinc-400">
+                            Finish each step to start receiving Pokes and confirming Link-Ups.
+                        </p>
+                    </div>
+                    <Link
+                        href="/worker/profile"
+                        className="shrink-0 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-100 transition hover:border-rose-500/60 hover:text-rose-200"
+                    >
+                        Edit Profile
+                    </Link>
+                </div>
 
                 <ol className="mt-4 space-y-3 text-xs">
                     <li className="flex items-start gap-3">
-                        <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-500/20 text-[11px] font-semibold text-emerald-300">
+                        <span
+                            className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold ${
+                                checklist.has_display_name
+                                    ? 'bg-emerald-500/20 text-emerald-300'
+                                    : 'bg-amber-500/20 text-amber-200'
+                            }`}
+                        >
                             1
                         </span>
                         <div>
-                            <p className="font-medium text-zinc-100">Account &amp; 18+ age check completed</p>
-                            <p className="text-zinc-400">Your Sex Worker account and Display Name are set.</p>
+                            <p className="font-medium text-zinc-100">Display Name &amp; Bio</p>
+                            <p className="text-zinc-400">
+                                {checklist.has_display_name
+                                    ? 'Your public Display Name is set.'
+                                    : 'Choose a public Display Name in your profile.'}
+                            </p>
                         </div>
                     </li>
 
@@ -222,29 +245,50 @@ export default function Dashboard({ profile, fakeVerificationUrl }: Props) {
                     </li>
 
                     <li className="flex items-start gap-3">
-                        <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-zinc-800 text-[11px] font-semibold text-zinc-400">
+                        <span
+                            className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold ${
+                                hasCoverPhoto ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-500/20 text-amber-200'
+                            }`}
+                        >
                             3
                         </span>
                         <div>
-                            <p className="font-medium text-zinc-100">Set up Services, Rates &amp; Gallery</p>
+                            <p className="font-medium text-zinc-100">Scan Cover Photo &amp; Gallery</p>
                             <p className="text-zinc-400">
-                                Add your bio, Scan cover photo, Gallery photos, Services, and KES Rates.
+                                {hasCoverPhoto
+                                    ? `Scan cover photo selected (${checklist.gallery_photos_count} / 10 Gallery photos).`
+                                    : 'Upload at least one photo to your private Gallery to set a Scan cover.'}
                             </p>
                         </div>
                     </li>
 
                     <li className="flex items-start gap-3">
-                        <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-zinc-800 text-[11px] font-semibold text-zinc-400">
+                        <span
+                            className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold ${
+                                hasServices ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-500/20 text-amber-200'
+                            }`}
+                        >
                             4
                         </span>
                         <div>
-                            <p className="font-medium text-zinc-100">Go Online for Scans</p>
+                            <p className="font-medium text-zinc-100">Services &amp; KES Rates</p>
                             <p className="text-zinc-400">
-                                Toggle Worker Availability to Online when you are ready for incoming Pokes.
+                                {hasServices
+                                    ? `${checklist.enabled_services_count} standardized ${checklist.enabled_services_count === 1 ? 'Service' : 'Services'} enabled with KES Rates.`
+                                    : 'Enable at least one standardized Service with a listed KES Rate.'}
                             </p>
                         </div>
                     </li>
                 </ol>
+
+                <div className="mt-4 border-t border-zinc-800 pt-3">
+                    <Link
+                        href="/worker/profile"
+                        className="inline-flex w-full items-center justify-center rounded-xl bg-zinc-800 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-zinc-700"
+                    >
+                        Manage Profile, Services &amp; Gallery
+                    </Link>
+                </div>
             </section>
         </AppShell>
     );

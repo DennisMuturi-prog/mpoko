@@ -10,7 +10,7 @@ interface NavItem {
 
 const workerNav: NavItem[] = [
     { label: 'Dashboard', href: '/worker' },
-    { label: 'Profile' },
+    { label: 'Profile', href: '/worker/profile' },
     { label: 'Pokes' },
     { label: 'Conversations' },
 ];

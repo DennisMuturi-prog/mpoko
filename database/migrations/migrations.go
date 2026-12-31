@@ -9,4 +9,7 @@ var All = []db.Migration{
 	{Name: "0001_01_01_000003_create_jobs_table", Run: createJobsTable},
 	{Name: "0002_01_01_000001_add_mpoko_fields_to_users_table", Run: addMpokoFieldsToUsersTable},
 	{Name: "0002_01_01_000002_create_sex_worker_profiles_table", Run: createSexWorkerProfilesTable},
+	{Name: "0002_01_01_000003_create_services_table", Run: createServicesTable},
+	{Name: "0002_01_01_000004_create_worker_services_table", Run: createWorkerServicesTable},
+	{Name: "0002_01_01_000005_create_gallery_photos_table", Run: createGalleryPhotosTable},
 }

@@ -10,6 +10,9 @@ import (
 	"go.laravel.com/web"
 
 	"app/handlers/fakeverifications"
+	"app/handlers/gallerycovers"
+	"app/handlers/galleryorders"
+	"app/handlers/galleryphotos"
 	"app/handlers/registrations"
 	"app/handlers/scans"
 	"app/handlers/sessions"
@@ -17,6 +20,8 @@ import (
 	"app/handlers/verificationwebhooks"
 	"app/handlers/welcome"
 	"app/handlers/workerdashboard"
+	"app/handlers/workerprofiles"
+	"app/handlers/workerservices"
 	"app/models"
 	"app/support/authguard"
 )
@@ -36,9 +41,17 @@ func Web(route *routing.Router, cfg *config.Config) {
 
 	authenticated := route.Middleware(auth.Authenticate{})
 	authenticated.Post("/logout", sessions.Destroy).Name("logout")
+	authenticated.Get("/gallery-photos/{photo}", galleryphotos.Show).Name("gallery.photos.show")
 
 	worker := authenticated.Middleware(authguard.RequireRole(models.RoleSexWorker))
 	worker.Get("/worker", workerdashboard.Show).Name("worker.dashboard")
+	worker.Get("/worker/profile", workerprofiles.Edit).Name("worker.profile.edit")
+	worker.Patch("/worker/profile", workerprofiles.Update).Name("worker.profile.update")
+	worker.Put("/worker/services", workerservices.Update).Name("worker.services.update")
+	worker.Post("/worker/gallery", galleryphotos.Store).Name("worker.gallery.store")
+	worker.Put("/worker/gallery/order", galleryorders.Update).Name("worker.gallery.order")
+	worker.Put("/worker/gallery/{photo}/cover", gallerycovers.Update).Name("worker.gallery.cover")
+	worker.Delete("/worker/gallery/{photo}", galleryphotos.Destroy).Name("worker.gallery.destroy")
 	worker.Post("/worker/verification", verifications.Store).Name("worker.verification.store")
 	worker.Get("/worker/verification/fake", fakeverifications.Show).Name("worker.verification.fake.show")
 	worker.Post("/worker/verification/fake", fakeverifications.Store).Name("worker.verification.fake.store")
