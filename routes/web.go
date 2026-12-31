@@ -23,6 +23,8 @@ import (
 	"app/handlers/linkupconfirmations"
 	"app/handlers/linkupdeclines"
 	"app/handlers/linkupenroute"
+	"app/handlers/linkupfallbackpins"
+	"app/handlers/linkuplocations"
 	"app/handlers/linkups"
 	"app/handlers/pokeacceptances"
 	"app/handlers/pokedeclines"
@@ -71,6 +73,10 @@ func Web(route *routing.Router, cfg *config.Config) {
 	authenticated.Post("/link-ups/{linkup}/arrival", linkuparrivals.Store).Name("linkups.arrive")
 	authenticated.Post("/link-ups/{linkup}/completion", linkupcompletions.Store).Name("linkups.complete")
 	authenticated.Post("/link-ups/{linkup}/cancellation", linkupcancellations.Store).Name("linkups.cancel")
+	authenticated.Get("/link-ups/{linkup}/location", linkuplocations.Show).Name("linkups.location.show")
+	authenticated.Put("/link-ups/{linkup}/location", linkuplocations.Update).Name("linkups.location.update")
+	authenticated.Delete("/link-ups/{linkup}/location", linkuplocations.Destroy).Name("linkups.location.destroy")
+	authenticated.Put("/link-ups/{linkup}/fallback-pin", linkupfallbackpins.Update).Name("linkups.fallbackpin.update")
 
 	worker := authenticated.Middleware(authguard.RequireRole(models.RoleSexWorker))
 	worker.Get("/worker", workerdashboard.Show).Name("worker.dashboard")

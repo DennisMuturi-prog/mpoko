@@ -14,4 +14,5 @@ func Schedule(ctx context.Context, s *schedule.Schedule) {
 	s.Job(jobs.ExpirePendingPokes{}).EveryMinute()
 	s.Job(jobs.AutoCompleteArrivedLinkUps{}).EveryMinute()
 	s.Job(jobs.CloseGraceConversations{}).EveryMinute()
+	s.Job(jobs.ExpireLinkUpLocations{}).EveryMinute()
 }

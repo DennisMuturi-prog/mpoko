@@ -500,6 +500,7 @@ func MarkLinkUpArrived(ctx context.Context, actor *models.User, linkUpID int64) 
 
 	var linkUp models.LinkUp
 	var evt events.LinkUpUpdated
+	var stoppedEvt *events.LinkUpLocationStopped
 
 	err := db.Transaction(ctx, func(ctx context.Context) error {
 		var err error
@@ -519,6 +520,7 @@ func MarkLinkUpArrived(ctx context.Context, actor *models.User, linkUpID int64) 
 			return ErrLinkUpInvalidTransition
 		}
 
+		hadLocation := hasEphemeralLocation(linkUp)
 		now := date.Now(ctx).UTC()
 		if err := model.Update(ctx, &linkUp, db.Values{
 			"status":                      models.LinkUpArrived,
@@ -534,12 +536,26 @@ func MarkLinkUpArrived(ctx context.Context, actor *models.User, linkUpID int64) 
 			return fmt.Errorf("mark link-up arrived: %w", err)
 		}
 
+		if hadLocation {
+			stoppedEvt = &events.LinkUpLocationStopped{
+				LinkUpID:       linkUp.ID,
+				ConversationID: linkUp.ConversationID,
+				Reason:         "arrived",
+			}
+		}
+
 		evt, err = loadLinkUpUpdatedEvent(ctx, linkUp)
 
 		return err
 	})
 	if err != nil {
 		return models.LinkUp{}, err
+	}
+
+	if stoppedEvt != nil {
+		if err := event.Dispatch(ctx, *stoppedEvt); err != nil {
+			return linkUp, fmt.Errorf("dispatch link-up location stopped on arrival: %w", err)
+		}
 	}
 
 	if err := event.Dispatch(ctx, evt); err != nil {
@@ -598,6 +614,7 @@ func CancelLinkUp(ctx context.Context, actor *models.User, linkUpID int64) (mode
 
 	var linkUp models.LinkUp
 	var evt events.LinkUpUpdated
+	var stoppedEvt *events.LinkUpLocationStopped
 
 	err := db.Transaction(ctx, func(ctx context.Context) error {
 		var err error
@@ -617,6 +634,7 @@ func CancelLinkUp(ctx context.Context, actor *models.User, linkUpID int64) (mode
 			return ErrLinkUpInvalidTransition
 		}
 
+		hadLocation := hasEphemeralLocation(linkUp)
 		now := date.Now(ctx).UTC()
 		graceClosesAt := now.Add(ConversationGraceDuration)
 		cancelledWhileEnRoute := linkUp.Status == models.LinkUpEnRoute && actor.ID == linkUp.EnjoyerID
@@ -636,6 +654,14 @@ func CancelLinkUp(ctx context.Context, actor *models.User, linkUpID int64) (mode
 			"fallback_pin_lng":            nil,
 		}); err != nil {
 			return fmt.Errorf("cancel link-up: %w", err)
+		}
+
+		if hadLocation {
+			stoppedEvt = &events.LinkUpLocationStopped{
+				LinkUpID:       linkUp.ID,
+				ConversationID: linkUp.ConversationID,
+				Reason:         "cancelled",
+			}
 		}
 
 		if err := releaseWorkerToOfflineInTx(ctx, linkUp.WorkerID, now); err != nil {
@@ -662,6 +688,12 @@ func CancelLinkUp(ctx context.Context, actor *models.User, linkUpID int64) (mode
 	})
 	if err != nil {
 		return models.LinkUp{}, err
+	}
+
+	if stoppedEvt != nil {
+		if err := event.Dispatch(ctx, *stoppedEvt); err != nil {
+			return linkUp, fmt.Errorf("dispatch link-up location stopped on cancellation: %w", err)
+		}
 	}
 
 	if err := event.Dispatch(ctx, evt); err != nil {
@@ -942,6 +974,8 @@ func buildLinkUpUpdatedEvent(
 		ArrivedAt:                 linkUp.ArrivedAt,
 		CompletedAt:               linkUp.CompletedAt,
 		CancelledAt:               linkUp.CancelledAt,
+		LocationSharingActive:     linkUp.LocationSharingActive,
+		LocationSharingStartedAt:  linkUp.LocationSharingStartedAt,
 		CreatedAt:                 linkUp.CreatedAt,
 		UpdatedAt:                 linkUp.UpdatedAt,
 		WorkerAvailability:        workerAvailability,

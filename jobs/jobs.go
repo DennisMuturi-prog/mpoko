@@ -5,4 +5,5 @@ var All = []any{
 	ExpirePendingPokes{},
 	AutoCompleteArrivedLinkUps{},
 	CloseGraceConversations{},
+	ExpireLinkUpLocations{},
 }

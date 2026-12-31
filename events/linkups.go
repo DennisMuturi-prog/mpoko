@@ -27,6 +27,8 @@ type LinkUpUpdated struct {
 	ArrivedAt                 *time.Time                `json:"arrived_at"`
 	CompletedAt               *time.Time                `json:"completed_at"`
 	CancelledAt               *time.Time                `json:"cancelled_at"`
+	LocationSharingActive     bool                      `json:"location_sharing_active"`
+	LocationSharingStartedAt  *time.Time                `json:"location_sharing_started_at"`
 	CreatedAt                 time.Time                 `json:"created_at"`
 	UpdatedAt                 time.Time                 `json:"updated_at"`
 	WorkerAvailability        models.WorkerAvailability `json:"worker_availability"`

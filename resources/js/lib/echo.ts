@@ -11,7 +11,7 @@ declare global {
 let echoInstance: Echo<'reverb'> | null = null;
 let initialized = false;
 
-function readXsrfToken(): string | null {
+export function readXsrfToken(): string | null {
     if (typeof document === 'undefined') {
         return null;
     }

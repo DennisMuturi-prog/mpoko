@@ -1,13 +1,17 @@
 import { Link, router, useForm, usePage } from '@inertiajs/react';
-import { type FormEvent, useEffect, useRef, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 
+import { LinkUpNavigationMap } from '@/components/LinkUpNavigationMap';
 import { AppShell } from '@/layouts/AppShell';
-import { getEcho } from '@/lib/echo';
+import { getEcho, readXsrfToken } from '@/lib/echo';
 import type {
     ConversationClosedPayload,
     ConversationDetail,
     ConversationStatus,
     LinkUpItem,
+    LinkUpLocationSnapshot,
+    LinkUpLocationStoppedPayload,
+    LinkUpLocationUpdatedPayload,
     LinkUpServiceOption,
     LinkUpStatus,
     LinkUpUpdatedPayload,
@@ -20,11 +24,17 @@ interface Props {
     conversation: ConversationDetail;
     messages: MessageItem[];
     activeOrLatestLinkUp: LinkUpItem | null;
+    activeLinkUpLocation?: LinkUpLocationSnapshot | null;
     linkUps: LinkUpItem[];
     services: LinkUpServiceOption[];
     hasActiveLinkUp: boolean;
     graceClosesAt: string | null;
 }
+
+type LocationErrorState = {
+    denied: boolean;
+    message: string;
+} | null;
 
 const statusBadge: Record<ConversationStatus, { label: string; className: string }> = {
     open: {
@@ -78,6 +88,31 @@ const linkUpStatusBadge: Record<LinkUpStatus, { label: string; className: string
 
 function isActiveStatus(status: LinkUpStatus | undefined): boolean {
     return status === 'confirmed' || status === 'en_route' || status === 'arrived';
+}
+
+function isLocationShareableStatus(status: LinkUpStatus | undefined): boolean {
+    return status === 'confirmed' || status === 'en_route';
+}
+
+function describeGeolocationError(err: GeolocationPositionError): { denied: boolean; message: string } {
+    if (err.code === err.PERMISSION_DENIED) {
+        return {
+            denied: true,
+            message:
+                'Location access was denied by your browser. Enable location permission for Mpoko in your browser settings to stream live GPS, or drop a static meeting-point pin manually below.',
+        };
+    }
+    if (err.code === err.TIMEOUT) {
+        return {
+            denied: false,
+            message: 'Location request timed out. Try again or drop a static meeting-point pin instead.',
+        };
+    }
+
+    return {
+        denied: false,
+        message: 'Could not read your device GPS right now. Try again or drop a static meeting-point pin instead.',
+    };
 }
 
 function formatTime(iso: string): string {
@@ -134,6 +169,7 @@ export default function ConversationsShow({
     conversation: initialConversation,
     messages: initialMessages,
     activeOrLatestLinkUp: initialLinkUp,
+    activeLinkUpLocation: initialActiveLinkUpLocation,
     services,
     hasActiveLinkUp: initialHasActiveLinkUp,
     graceClosesAt: initialGraceClosesAt,
@@ -145,6 +181,9 @@ export default function ConversationsShow({
     const [conversation, setConversation] = useState<ConversationDetail>(initialConversation);
     const [messages, setMessages] = useState<MessageItem[]>(initialMessages);
     const [linkUp, setLinkUp] = useState<LinkUpItem | null>(initialLinkUp);
+    const [activeLocation, setActiveLocation] = useState<LinkUpLocationSnapshot | null>(
+        initialActiveLinkUpLocation ?? null,
+    );
     const [hasActiveLinkUp, setHasActiveLinkUp] = useState<boolean>(initialHasActiveLinkUp);
     const [graceClosesAt, setGraceClosesAt] = useState<string | null>(
         initialGraceClosesAt ?? initialConversation.grace_closes_at,
@@ -153,7 +192,26 @@ export default function ConversationsShow({
     const [closing, setClosing] = useState(false);
     const [showProposeForm, setShowProposeForm] = useState(false);
     const [linkUpActionBusy, setLinkUpActionBusy] = useState<string | null>(null);
+    const [isWatchingLive, setIsWatchingLive] = useState(false);
+    const [locationBusy, setLocationBusy] = useState<'live' | 'pin' | 'stop' | null>(null);
+    const [locationError, setLocationError] = useState<LocationErrorState>(null);
+    const [lastLocationSentAt, setLastLocationSentAt] = useState<string | null>(null);
+    const [showManualPinForm, setShowManualPinForm] = useState(false);
+    const [manualPinLat, setManualPinLat] = useState('');
+    const [manualPinLng, setManualPinLng] = useState('');
     const bottomRef = useRef<HTMLDivElement | null>(null);
+    const watchIdRef = useRef<number | null>(null);
+    const lastSentMsRef = useRef<number>(0);
+
+    const isCurrentUserWorker = currentUser?.id === conversation.worker_id;
+
+    const clearLiveWatch = useCallback(() => {
+        if (watchIdRef.current !== null && typeof navigator !== 'undefined' && 'geolocation' in navigator) {
+            navigator.geolocation.clearWatch(watchIdRef.current);
+            watchIdRef.current = null;
+        }
+        setIsWatchingLive(false);
+    }, []);
 
     const initialDefaults = resolveInitialService(services, initialConversation.poke.service_id, initialLinkUp);
 
@@ -179,6 +237,25 @@ export default function ConversationsShow({
     useEffect(() => {
         setLinkUp(initialLinkUp);
     }, [initialLinkUp]);
+
+    useEffect(() => {
+        setActiveLocation(initialActiveLinkUpLocation ?? null);
+    }, [initialActiveLinkUpLocation]);
+
+    useEffect(() => {
+        return () => {
+            clearLiveWatch();
+        };
+    }, [clearLiveWatch]);
+
+    useEffect(() => {
+        if (!linkUp || !isLocationShareableStatus(linkUp.status) || !linkUp.location_sharing_active) {
+            setActiveLocation(null);
+            if (!linkUp || !isLocationShareableStatus(linkUp.status)) {
+                clearLiveWatch();
+            }
+        }
+    }, [linkUp, clearLiveWatch]);
 
     useEffect(() => {
         setHasActiveLinkUp(initialHasActiveLinkUp);
@@ -250,15 +327,141 @@ export default function ConversationsShow({
                 setShowProposeForm(false);
                 setConfirmingClose(false);
             }
+
+            if (!isLocationShareableStatus(item.status) || !item.location_sharing_active) {
+                setActiveLocation(null);
+                if (!isLocationShareableStatus(item.status)) {
+                    clearLiveWatch();
+                }
+            }
+        });
+
+        channel.listen('LinkUpLocationStopped', (payload: LinkUpLocationStoppedPayload) => {
+            if (payload.conversation_id !== conversation.id) {
+                return;
+            }
+
+            setActiveLocation(null);
+            clearLiveWatch();
+            setLastLocationSentAt(null);
+            setLinkUp((current) =>
+                current && current.id === payload.link_up_id
+                    ? {
+                          ...current,
+                          location_sharing_active: false,
+                          location_sharing_started_at: null,
+                      }
+                    : current,
+            );
         });
 
         return () => {
             channel.stopListening('MessageSent');
             channel.stopListening('ConversationClosed');
             channel.stopListening('LinkUpUpdated');
+            channel.stopListening('LinkUpLocationStopped');
             echo.leave(channelName);
         };
-    }, [conversation.id]);
+    }, [conversation.id, clearLiveWatch]);
+
+    const activeLinkUpId = linkUp?.id ?? null;
+    const activeLinkUpStatus = linkUp?.status;
+    const activeLinkUpSharing = linkUp?.location_sharing_active ?? false;
+    const activeLinkUpStartedAt = linkUp?.location_sharing_started_at ?? null;
+
+    useEffect(() => {
+        if (
+            !isCurrentUserWorker ||
+            activeLinkUpId === null ||
+            !isLocationShareableStatus(activeLinkUpStatus) ||
+            !activeLinkUpSharing
+        ) {
+            return;
+        }
+
+        let cancelled = false;
+
+        async function fetchLocationSnapshot() {
+            try {
+                const response = await fetch(`/link-ups/${activeLinkUpId}/location`, {
+                    method: 'GET',
+                    credentials: 'same-origin',
+                    headers: {
+                        Accept: 'application/json',
+                    },
+                });
+                if (!response.ok || cancelled) {
+                    return;
+                }
+
+                const snapshot = (await response.json()) as LinkUpLocationSnapshot;
+                if (cancelled) {
+                    return;
+                }
+
+                if (snapshot.active) {
+                    setActiveLocation(snapshot);
+                } else {
+                    setActiveLocation(null);
+                }
+            } catch {
+                // Keep waiting for live Echo updates if initial fetch fails.
+            }
+        }
+
+        void fetchLocationSnapshot();
+
+        const echo = getEcho();
+        if (!echo) {
+            return () => {
+                cancelled = true;
+            };
+        }
+
+        const locationChannelName = `link-ups.${activeLinkUpId}.location`;
+        const locationChannel = echo.private(locationChannelName);
+
+        locationChannel.listen('LinkUpLocationUpdated', (payload: LinkUpLocationUpdatedPayload) => {
+            if (payload.link_up_id !== activeLinkUpId) {
+                return;
+            }
+
+            setActiveLocation((current) => ({
+                link_up_id: payload.link_up_id,
+                active: true,
+                location_sharing_started_at: current?.location_sharing_started_at ?? activeLinkUpStartedAt,
+                live_lat: payload.live_lat,
+                live_lng: payload.live_lng,
+                live_updated_at: payload.live_updated_at,
+                fallback_pin_lat: payload.fallback_pin_lat,
+                fallback_pin_lng: payload.fallback_pin_lng,
+            }));
+        });
+
+        locationChannel.listen('LinkUpLocationStopped', (payload: LinkUpLocationStoppedPayload) => {
+            if (payload.link_up_id !== activeLinkUpId) {
+                return;
+            }
+
+            setActiveLocation(null);
+            setLinkUp((current) =>
+                current && current.id === payload.link_up_id
+                    ? {
+                          ...current,
+                          location_sharing_active: false,
+                          location_sharing_started_at: null,
+                      }
+                    : current,
+            );
+        });
+
+        return () => {
+            cancelled = true;
+            locationChannel.stopListening('LinkUpLocationUpdated');
+            locationChannel.stopListening('LinkUpLocationStopped');
+            echo.leave(locationChannelName);
+        };
+    }, [isCurrentUserWorker, activeLinkUpId, activeLinkUpStatus, activeLinkUpSharing, activeLinkUpStartedAt]);
 
     const handleSendMessage = (event: FormEvent) => {
         event.preventDefault();
@@ -339,12 +542,271 @@ export default function ConversationsShow({
         router.post(url, {}, options);
     };
 
+    const sendEnjoyerLocation = useCallback(
+        async (linkUpId: number, endpoint: 'location' | 'fallback-pin', lat: number, lng: number): Promise<boolean> => {
+            try {
+                const headers: Record<string, string> = {
+                    'Content-Type': 'application/json',
+                    Accept: 'application/json',
+                };
+                const xsrf = readXsrfToken();
+                if (xsrf) {
+                    headers['X-XSRF-TOKEN'] = xsrf;
+                }
+
+                const response = await fetch(`/link-ups/${linkUpId}/${endpoint}`, {
+                    method: 'PUT',
+                    credentials: 'same-origin',
+                    headers,
+                    body: JSON.stringify({ lat, lng }),
+                });
+
+                if (!response.ok) {
+                    let message = 'Could not update your Link-Up location. Please try again.';
+                    try {
+                        const errBody = (await response.json()) as {
+                            message?: string;
+                            errors?: Record<string, string[]>;
+                        };
+                        const firstFieldError = errBody.errors ? Object.values(errBody.errors)[0]?.[0] : undefined;
+                        message = firstFieldError ?? errBody.message ?? message;
+                    } catch {
+                        // Keep fallback message.
+                    }
+                    setLocationError({ denied: false, message });
+                    return false;
+                }
+
+                const payload = (await response.json()) as {
+                    ok: boolean;
+                    location_sharing_active?: boolean;
+                    location_sharing_started_at?: string | null;
+                    live_updated_at?: string | null;
+                };
+
+                setLocationError(null);
+                setLastLocationSentAt(payload.live_updated_at ?? new Date().toISOString());
+                setLinkUp((current) =>
+                    current && current.id === linkUpId
+                        ? {
+                              ...current,
+                              location_sharing_active: payload.location_sharing_active ?? true,
+                              location_sharing_started_at:
+                                  payload.location_sharing_started_at ?? current.location_sharing_started_at,
+                          }
+                        : current,
+                );
+
+                return true;
+            } catch {
+                setLocationError({
+                    denied: false,
+                    message: 'Network error while updating your location. Check your connection and try again.',
+                });
+                return false;
+            }
+        },
+        [],
+    );
+
+    const handleShareLiveLocation = () => {
+        if (!linkUp || !isLocationShareableStatus(linkUp.status)) {
+            return;
+        }
+
+        setLocationError(null);
+
+        if (typeof window === 'undefined' || !('geolocation' in navigator)) {
+            setLocationError({
+                denied: true,
+                message:
+                    'Your browser does not support Geolocation. Drop a static meeting-point pin manually below instead.',
+            });
+            setShowManualPinForm(true);
+            return;
+        }
+
+        const targetLinkUpId = linkUp.id;
+        setLocationBusy('live');
+
+        navigator.geolocation.getCurrentPosition(
+            (position) => {
+                void (async () => {
+                    const ok = await sendEnjoyerLocation(
+                        targetLinkUpId,
+                        'location',
+                        position.coords.latitude,
+                        position.coords.longitude,
+                    );
+                    setLocationBusy(null);
+                    if (!ok) {
+                        return;
+                    }
+
+                    lastSentMsRef.current = Date.now();
+                    clearLiveWatch();
+                    setIsWatchingLive(true);
+
+                    watchIdRef.current = navigator.geolocation.watchPosition(
+                        (watchPos) => {
+                            const nowMs = Date.now();
+                            if (nowMs - lastSentMsRef.current < 5000) {
+                                return;
+                            }
+                            lastSentMsRef.current = nowMs;
+                            void sendEnjoyerLocation(
+                                targetLinkUpId,
+                                'location',
+                                watchPos.coords.latitude,
+                                watchPos.coords.longitude,
+                            );
+                        },
+                        (watchErr) => {
+                            const described = describeGeolocationError(watchErr);
+                            setLocationError(described);
+                            if (described.denied) {
+                                clearLiveWatch();
+                                setShowManualPinForm(true);
+                            }
+                        },
+                        { enableHighAccuracy: true, timeout: 15000, maximumAge: 5000 },
+                    );
+                })();
+            },
+            (error) => {
+                setLocationBusy(null);
+                const described = describeGeolocationError(error);
+                setLocationError(described);
+                if (described.denied) {
+                    setShowManualPinForm(true);
+                }
+            },
+            { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
+        );
+    };
+
+    const handleDropFallbackPinFromGPS = () => {
+        if (!linkUp || !isLocationShareableStatus(linkUp.status)) {
+            return;
+        }
+
+        setLocationError(null);
+
+        if (typeof window === 'undefined' || !('geolocation' in navigator)) {
+            setShowManualPinForm(true);
+            return;
+        }
+
+        const targetLinkUpId = linkUp.id;
+        setLocationBusy('pin');
+
+        navigator.geolocation.getCurrentPosition(
+            (position) => {
+                void (async () => {
+                    const lat = position.coords.latitude;
+                    const lng = position.coords.longitude;
+                    setManualPinLat(lat.toFixed(6));
+                    setManualPinLng(lng.toFixed(6));
+                    await sendEnjoyerLocation(targetLinkUpId, 'fallback-pin', lat, lng);
+                    setLocationBusy(null);
+                })();
+            },
+            (error) => {
+                setLocationBusy(null);
+                const described = describeGeolocationError(error);
+                setLocationError(described);
+                setShowManualPinForm(true);
+            },
+            { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
+        );
+    };
+
+    const handleManualFallbackPinSubmit = async (event: FormEvent) => {
+        event.preventDefault();
+        if (!linkUp || !isLocationShareableStatus(linkUp.status)) {
+            return;
+        }
+
+        const lat = Number(manualPinLat);
+        const lng = Number(manualPinLng);
+        if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180) {
+            setLocationError({
+                denied: false,
+                message: 'Enter a valid latitude (-90 to 90) and longitude (-180 to 180).',
+            });
+            return;
+        }
+
+        setLocationBusy('pin');
+        const ok = await sendEnjoyerLocation(linkUp.id, 'fallback-pin', lat, lng);
+        setLocationBusy(null);
+        if (ok) {
+            setShowManualPinForm(false);
+        }
+    };
+
+    const handleStopLocationSharing = async () => {
+        if (!linkUp || !isLocationShareableStatus(linkUp.status)) {
+            return;
+        }
+
+        clearLiveWatch();
+        setLocationBusy('stop');
+        setLocationError(null);
+
+        try {
+            const headers: Record<string, string> = {
+                Accept: 'application/json',
+            };
+            const xsrf = readXsrfToken();
+            if (xsrf) {
+                headers['X-XSRF-TOKEN'] = xsrf;
+            }
+
+            const response = await fetch(`/link-ups/${linkUp.id}/location`, {
+                method: 'DELETE',
+                credentials: 'same-origin',
+                headers,
+            });
+
+            if (response.ok) {
+                setLastLocationSentAt(null);
+                setLinkUp((current) =>
+                    current && current.id === linkUp.id
+                        ? {
+                              ...current,
+                              location_sharing_active: false,
+                              location_sharing_started_at: null,
+                          }
+                        : current,
+                );
+            } else {
+                setLocationError({
+                    denied: false,
+                    message: 'Could not stop location sharing right now. Please try again.',
+                });
+            }
+        } catch {
+            setLocationError({
+                denied: false,
+                message: 'Network error while stopping location sharing. Please try again.',
+            });
+        } finally {
+            setLocationBusy(null);
+        }
+    };
+
     const badge = statusBadge[conversation.status];
     const isOpen = conversation.status === 'open';
     const canProposeLinkUp = isOpen && !hasActiveLinkUp;
-    const isCurrentUserWorker = currentUser?.id === conversation.worker_id;
     const isProposer = linkUp !== null && currentUser?.id === linkUp.proposer_id;
     const formattedGraceClosesAt = formatDateTime(graceClosesAt);
+    const canShareOrViewLocation = linkUp !== null && isLocationShareableStatus(linkUp.status);
+    const hasWorkerCoordinates =
+        activeLocation !== null &&
+        activeLocation.active &&
+        ((activeLocation.live_lat !== null && activeLocation.live_lng !== null) ||
+            (activeLocation.fallback_pin_lat !== null && activeLocation.fallback_pin_lng !== null));
 
     return (
         <AppShell title={conversation.counterpart.display_name}>
@@ -603,6 +1065,166 @@ export default function ConversationsShow({
                                         {linkUpActionBusy === 'cancel' ? 'Cancelling...' : 'Cancel Link-Up'}
                                     </button>
                                 </div>
+                            </div>
+                        )}
+
+                        {canShareOrViewLocation && !isCurrentUserWorker && (
+                            <div className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-900/70 p-3">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div>
+                                        <p className="text-xs font-semibold text-white">Live Outcall Location</p>
+                                        <p className="text-[11px] text-zinc-400">
+                                            Shared strictly one-way with your Sex Worker until arrival, cancellation,
+                                            Block, or 2 hours.
+                                        </p>
+                                    </div>
+                                    {linkUp.location_sharing_active && (
+                                        <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-200">
+                                            {isWatchingLive ? 'Streaming Live' : 'Sharing Active'}
+                                        </span>
+                                    )}
+                                </div>
+
+                                {lastLocationSentAt && linkUp.location_sharing_active && (
+                                    <p className="text-[11px] text-zinc-400">
+                                        Last sent at {formatTime(lastLocationSentAt)}
+                                    </p>
+                                )}
+
+                                {locationError && (
+                                    <div
+                                        role="alert"
+                                        className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-200"
+                                    >
+                                        {locationError.message}
+                                    </div>
+                                )}
+
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <button
+                                        type="button"
+                                        disabled={locationBusy !== null}
+                                        onClick={handleShareLiveLocation}
+                                        className="rounded-lg bg-emerald-500 px-3 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:opacity-50"
+                                    >
+                                        {locationBusy === 'live'
+                                            ? 'Acquiring GPS...'
+                                            : isWatchingLive
+                                              ? 'Refresh Live Location'
+                                              : 'Share Live Location'}
+                                    </button>
+
+                                    <button
+                                        type="button"
+                                        disabled={locationBusy !== null}
+                                        onClick={handleDropFallbackPinFromGPS}
+                                        className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/20 disabled:opacity-50"
+                                    >
+                                        {locationBusy === 'pin' ? 'Dropping Pin...' : 'Drop Static Meeting-Point Pin'}
+                                    </button>
+
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowManualPinForm((open) => !open)}
+                                        className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs font-medium text-zinc-300 transition hover:border-zinc-600 hover:text-white"
+                                    >
+                                        {showManualPinForm ? 'Hide Manual Pin' : 'Set Pin Manually'}
+                                    </button>
+
+                                    {(linkUp.location_sharing_active || isWatchingLive) && (
+                                        <button
+                                            type="button"
+                                            disabled={locationBusy !== null}
+                                            onClick={() => void handleStopLocationSharing()}
+                                            className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/20 disabled:opacity-50"
+                                        >
+                                            {locationBusy === 'stop' ? 'Stopping...' : 'Stop Sharing Location'}
+                                        </button>
+                                    )}
+                                </div>
+
+                                {showManualPinForm && (
+                                    <form
+                                        onSubmit={(e) => void handleManualFallbackPinSubmit(e)}
+                                        className="grid grid-cols-1 gap-2 rounded-lg border border-zinc-800 bg-zinc-950/90 p-3 sm:grid-cols-2"
+                                    >
+                                        <div className="space-y-1">
+                                            <label
+                                                htmlFor="fallback-pin-lat"
+                                                className="text-[11px] font-medium text-zinc-300"
+                                            >
+                                                Latitude
+                                            </label>
+                                            <input
+                                                id="fallback-pin-lat"
+                                                type="number"
+                                                step="any"
+                                                min={-90}
+                                                max={90}
+                                                value={manualPinLat}
+                                                onChange={(e) => setManualPinLat(e.target.value)}
+                                                placeholder="-1.2921"
+                                                className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-amber-500 focus:outline-none"
+                                                required
+                                            />
+                                        </div>
+                                        <div className="space-y-1">
+                                            <label
+                                                htmlFor="fallback-pin-lng"
+                                                className="text-[11px] font-medium text-zinc-300"
+                                            >
+                                                Longitude
+                                            </label>
+                                            <input
+                                                id="fallback-pin-lng"
+                                                type="number"
+                                                step="any"
+                                                min={-180}
+                                                max={180}
+                                                value={manualPinLng}
+                                                onChange={(e) => setManualPinLng(e.target.value)}
+                                                placeholder="36.8219"
+                                                className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-amber-500 focus:outline-none"
+                                                required
+                                            />
+                                        </div>
+                                        <div className="flex justify-end gap-2 sm:col-span-2">
+                                            <button
+                                                type="button"
+                                                onClick={() => setShowManualPinForm(false)}
+                                                className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:text-white"
+                                            >
+                                                Cancel
+                                            </button>
+                                            <button
+                                                type="submit"
+                                                disabled={locationBusy !== null}
+                                                className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:opacity-50"
+                                            >
+                                                {locationBusy === 'pin' ? 'Saving...' : 'Save Static Pin'}
+                                            </button>
+                                        </div>
+                                    </form>
+                                )}
+                            </div>
+                        )}
+
+                        {canShareOrViewLocation && isCurrentUserWorker && (
+                            <div className="space-y-2 pt-1">
+                                {hasWorkerCoordinates && activeLocation ? (
+                                    <LinkUpNavigationMap
+                                        liveLat={activeLocation.live_lat}
+                                        liveLng={activeLocation.live_lng}
+                                        liveUpdatedAt={activeLocation.live_updated_at}
+                                        fallbackPinLat={activeLocation.fallback_pin_lat}
+                                        fallbackPinLng={activeLocation.fallback_pin_lng}
+                                    />
+                                ) : (
+                                    <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-3 text-xs text-zinc-400">
+                                        Waiting for the Sex Enjoyer to share their live location or drop a static
+                                        meeting-point pin.
+                                    </div>
+                                )}
                             </div>
                         )}
 

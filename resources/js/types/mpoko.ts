@@ -245,6 +245,8 @@ export interface LinkUpItem {
     arrived_at: string | null;
     completed_at: string | null;
     cancelled_at: string | null;
+    location_sharing_active: boolean;
+    location_sharing_started_at: string | null;
     created_at: string;
     updated_at: string;
 }
@@ -307,4 +309,30 @@ export interface ConversationClosedPayload {
 export interface LinkUpUpdatedPayload extends LinkUpItem {
     worker_availability: WorkerAvailability;
     conversation_grace_closes_at: string | null;
+}
+
+export interface LinkUpLocationSnapshot {
+    link_up_id: number;
+    active: boolean;
+    location_sharing_started_at: string | null;
+    live_lat: number | null;
+    live_lng: number | null;
+    live_updated_at: string | null;
+    fallback_pin_lat: number | null;
+    fallback_pin_lng: number | null;
+}
+
+export interface LinkUpLocationUpdatedPayload {
+    link_up_id: number;
+    live_lat: number | null;
+    live_lng: number | null;
+    live_updated_at: string | null;
+    fallback_pin_lat: number | null;
+    fallback_pin_lng: number | null;
+}
+
+export interface LinkUpLocationStoppedPayload {
+    link_up_id: number;
+    conversation_id: number;
+    reason: string;
 }
