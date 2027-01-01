@@ -425,6 +425,9 @@ test('core Link-Up loop: Scan, multi-Service Poke, negotiated bundled Link-Up, l
         await enjoyerPage.getByRole('button', { name: 'Mark Completed' }).click();
         await expect(workerPage.getByText('Link-Up Completed')).toBeVisible();
         await expect(enjoyerPage.getByText('Link-Up Completed')).toBeVisible();
+        await expect(workerLinkUpSection.getByText('You are now Offline and hidden from Scans.')).toBeVisible();
+        await expect(workerLinkUpSection.getByRole('button', { name: 'Go Online' })).toBeVisible();
+        await expect(enjoyerLinkUpSection.getByText('You are now Offline and hidden from Scans.')).toHaveCount(0);
         await expect(workerLinkUpSection.getByRole('button', { name: 'Propose Another Link-Up' })).toBeVisible();
         await expect(enjoyerLinkUpSection.getByRole('button', { name: 'Propose Another Link-Up' })).toBeVisible();
 

@@ -29,6 +29,7 @@ import type {
     MessageSentPayload,
     ServiceBundle,
     SharedProps,
+    WorkerAvailability,
 } from '@/types/mpoko';
 
 interface Props {
@@ -349,6 +350,11 @@ export default function ConversationsShow({
     const [showProposeForm, setShowProposeForm] = useState(false);
     const [linkUpCollapsed, setLinkUpCollapsed] = useState(false);
     const [linkUpActionBusy, setLinkUpActionBusy] = useState<string | null>(null);
+    const [workerAvailability, setWorkerAvailability] = useState<WorkerAvailability | null>(
+        page.props.worker_availability ?? null,
+    );
+    const [goingOnline, setGoingOnline] = useState<'locating' | 'updating' | null>(null);
+    const [goOnlineError, setGoOnlineError] = useState<string | null>(null);
     const [isWatchingLive, setIsWatchingLive] = useState(false);
     const [locationBusy, setLocationBusy] = useState<'live' | 'pin' | 'stop' | null>(null);
     const [locationError, setLocationError] = useState<LocationErrorState>(null);
@@ -379,6 +385,8 @@ export default function ConversationsShow({
     }, []);
 
     const isCurrentUserWorker = currentUser?.id === conversation.worker_id;
+    const isCurrentUserWorkerRef = useRef<boolean>(isCurrentUserWorker);
+    isCurrentUserWorkerRef.current = isCurrentUserWorker;
 
     const clearLiveWatch = useCallback(() => {
         if (watchIdRef.current !== null && typeof navigator !== 'undefined' && 'geolocation' in navigator) {
@@ -487,6 +495,10 @@ export default function ConversationsShow({
     }, [initialGraceClosesAt, initialConversation]);
 
     useEffect(() => {
+        setWorkerAvailability(page.props.worker_availability ?? null);
+    }, [page.props.worker_availability]);
+
+    useEffect(() => {
         const behavior: ScrollBehavior = hasMountedMessagesRef.current ? 'smooth' : 'auto';
         hasMountedMessagesRef.current = true;
         bottomRef.current?.scrollIntoView({ behavior });
@@ -574,6 +586,10 @@ export default function ConversationsShow({
                 ...current,
                 grace_closes_at: nextGrace,
             }));
+
+            if (isCurrentUserWorkerRef.current) {
+                setWorkerAvailability(payload.worker_availability);
+            }
 
             if (merged.hasActive) {
                 setShowProposeForm(false);
@@ -1171,6 +1187,58 @@ export default function ConversationsShow({
         setPendingLocationReason('link_up_pin');
     };
 
+    const startGoOnline = () => {
+        setGoOnlineError(null);
+
+        if (typeof window === 'undefined' || !('geolocation' in navigator)) {
+            setGoOnlineError('Your browser does not support Geolocation, which is required to go Online.');
+            return;
+        }
+
+        setGoingOnline('locating');
+        navigator.geolocation.getCurrentPosition(
+            (position) => {
+                markGranted();
+                setGoingOnline('updating');
+                router.put(
+                    '/worker/availability',
+                    {
+                        availability: 'online',
+                        lat: position.coords.latitude,
+                        lng: position.coords.longitude,
+                    },
+                    {
+                        preserveScroll: true,
+                        onFinish: () => setGoingOnline(null),
+                    },
+                );
+            },
+            (error) => {
+                setGoingOnline(null);
+                const described = describeGeolocationError(error, 'worker_online');
+                if (described.denied) {
+                    markDenied();
+                }
+                setGoOnlineError(described.message);
+            },
+            { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
+        );
+    };
+
+    const handleGoOnline = async () => {
+        if (goingOnline !== null) {
+            return;
+        }
+
+        const currentPermission = await checkPermissionNow();
+        if (currentPermission === 'granted') {
+            startGoOnline();
+            return;
+        }
+
+        setPendingLocationReason('worker_online');
+    };
+
     const handleConfirmLinkUpLocationModal = () => {
         const reason = pendingLocationReason;
         setPendingLocationReason(null);
@@ -1178,6 +1246,8 @@ export default function ConversationsShow({
             startLiveLocationSharing();
         } else if (reason === 'link_up_pin') {
             startDropFallbackPinFromGPS();
+        } else if (reason === 'worker_online') {
+            startGoOnline();
         }
     };
 
@@ -2217,7 +2287,7 @@ export default function ConversationsShow({
                                 )}
 
                                 {(linkUp.status === 'completed' || linkUp.status === 'cancelled') && (
-                                    <div className="space-y-1 rounded-lg border border-zinc-800 bg-zinc-900/70 px-2.5 py-2 text-xs text-zinc-300">
+                                    <div className="space-y-1.5 rounded-lg border border-zinc-800 bg-zinc-900/70 px-2.5 py-2 text-xs text-zinc-300">
                                         <p className="font-medium text-white">
                                             {linkUp.status === 'completed' ? 'Link-Up Completed' : 'Link-Up Cancelled'}
                                         </p>
@@ -2237,6 +2307,42 @@ export default function ConversationsShow({
                                                 .
                                             </p>
                                         )}
+                                        {isCurrentUserWorker &&
+                                            linkUp.status === 'completed' &&
+                                            workerAvailability === 'offline' && (
+                                                <div className="space-y-1.5 border-t border-zinc-800 pt-1.5">
+                                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                                        <p className="text-zinc-300">
+                                                            You are now{' '}
+                                                            <span className="font-medium text-white">Offline</span> and
+                                                            hidden from Scans.
+                                                        </p>
+                                                        <button
+                                                            type="button"
+                                                            disabled={goingOnline !== null}
+                                                            onClick={() => void handleGoOnline()}
+                                                            className="shrink-0 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:opacity-60"
+                                                        >
+                                                            {goingOnline === 'locating'
+                                                                ? 'Getting Location...'
+                                                                : goingOnline === 'updating'
+                                                                  ? 'Going Online...'
+                                                                  : 'Go Online'}
+                                                        </button>
+                                                    </div>
+                                                    {(goOnlineError ||
+                                                        pageErrors.availability ||
+                                                        pageErrors.lat ||
+                                                        pageErrors.lng) && (
+                                                        <p className="text-[11px] text-rose-300">
+                                                            {goOnlineError ??
+                                                                pageErrors.availability ??
+                                                                pageErrors.lat ??
+                                                                pageErrors.lng}
+                                                        </p>
+                                                    )}
+                                                </div>
+                                            )}
                                     </div>
                                 )}
 
@@ -2540,7 +2646,7 @@ export default function ConversationsShow({
             <LocationPermissionModal
                 open={pendingLocationReason !== null}
                 reason={pendingLocationReason ?? 'link_up_live'}
-                busy={locationBusy === 'live' || locationBusy === 'pin'}
+                busy={locationBusy === 'live' || locationBusy === 'pin' || goingOnline !== null}
                 onConfirm={handleConfirmLinkUpLocationModal}
                 onCancel={() => setPendingLocationReason(null)}
             />
