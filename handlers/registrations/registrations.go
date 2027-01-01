@@ -41,7 +41,12 @@ func (f *StoreRegistration) Rules() validation.Rules {
 				if err != nil {
 					return field.Fail("The :attribute field must be a valid date.")
 				}
-				if models.AgeAt(dob, date.Now(ctx)) < 18 {
+				now := date.Now(ctx).UTC()
+				today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+				if dob.After(today) {
+					return field.Fail("The :attribute field cannot be in the future.")
+				}
+				if models.AgeAt(dob, now) < 18 {
 					return field.Fail("You must be at least 18 years old to register.")
 				}
 
@@ -52,7 +57,11 @@ func (f *StoreRegistration) Rules() validation.Rules {
 }
 
 func Create(r *web.Request) *web.Response {
-	return inertia.Render("Auth/Register")
+	now := date.Now(r).UTC()
+	return inertia.Render("Auth/Register", inertia.Props{
+		"today":             now.Format(time.DateOnly),
+		"max_date_of_birth": models.LatestAdultDOB(now).Format(time.DateOnly),
+	})
 }
 
 func Store(r *web.Request) *web.Response {

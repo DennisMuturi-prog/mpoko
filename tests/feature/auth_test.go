@@ -17,8 +17,14 @@ import (
 
 func TestGuestAuthPagesRender(t *testing.T) {
 	client := tests.New(t)
+	client.TravelTo(time.Date(2026, time.June, 15, 12, 0, 0, 0, time.UTC))
 
-	client.Get("/register").AssertOK().AssertInertia("Auth/Register").AssertProp("auth.user", nil)
+	client.Get("/register").
+		AssertOK().
+		AssertInertia("Auth/Register").
+		AssertProp("auth.user", nil).
+		AssertProp("today", "2026-06-15").
+		AssertProp("max_date_of_birth", "2008-06-15")
 	client.Get("/login").AssertOK().AssertInertia("Auth/Login").AssertProp("auth.user", nil)
 }
 
@@ -129,6 +135,24 @@ func TestRegistrationRejectsUnderageAndAcceptsExact18thBirthday(t *testing.T) {
 		AssertProp("auth.user.age", 18)
 
 	client.AssertDatabaseHas("users", db.Values{"email": "just18@example.com"})
+}
+
+func TestRegistrationRejectsFutureDateOfBirth(t *testing.T) {
+	client := tests.New(t)
+	client.TravelTo(time.Date(2026, time.June, 15, 12, 0, 0, 0, time.UTC))
+
+	client.From("/register").Post("/register", url.Values{
+		"email":                 {"future@example.com"},
+		"password":              {"secret123"},
+		"password_confirmation": {"secret123"},
+		"role":                  {string(models.RoleSexEnjoyer)},
+		"display_name":          {"FutureUser"},
+		"date_of_birth":         {"2026-06-16"},
+	}).AssertRedirectBackWithErrors("date_of_birth").
+		AssertInvalidMessage("date_of_birth", "cannot be in the future").
+		AssertGuest()
+
+	client.AssertDatabaseMissing("users", db.Values{"email": "future@example.com"})
 }
 
 func TestRegistrationRejectsInvalidRoles(t *testing.T) {

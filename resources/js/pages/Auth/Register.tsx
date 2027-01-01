@@ -1,6 +1,7 @@
 import { Form, Link } from '@inertiajs/react';
 import { useState } from 'react';
 
+import { DatePicker, formatDisplayDate, parseIsoDate } from '@/components/DatePicker';
 import type { UserRole } from '@/types/mpoko';
 
 const roleOptions: Array<{
@@ -22,8 +23,15 @@ const roleOptions: Array<{
     },
 ];
 
-export default function Register() {
+interface RegisterProps {
+    today: string;
+    max_date_of_birth: string;
+}
+
+export default function Register({ today, max_date_of_birth }: RegisterProps) {
     const [selectedRole, setSelectedRole] = useState<UserRole>('sex_enjoyer');
+    const maxDobParts = parseIsoDate(max_date_of_birth);
+    const maxDobHint = maxDobParts ? `18+ only · on or before ${formatDisplayDate(maxDobParts)}` : '18+ only';
 
     return (
         <div className="min-h-screen bg-zinc-950 text-zinc-100">
@@ -125,14 +133,20 @@ export default function Register() {
                                     <label htmlFor="date_of_birth" className="block text-xs font-medium text-zinc-300">
                                         Date of Birth (18+ required)
                                     </label>
-                                    <input
+                                    <DatePicker
                                         id="date_of_birth"
                                         name="date_of_birth"
-                                        type="date"
                                         required
-                                        className="w-full rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-2.5 text-sm text-white focus:border-rose-500 focus:outline-none"
+                                        today={today}
+                                        max={max_date_of_birth}
+                                        autoComplete="bday"
+                                        placeholder="Pick your birth date or type YYYY-MM-DD"
+                                        maxDateHint={maxDobHint}
+                                        maxDateErrorMessage="You must be at least 18 years old to register."
+                                        ariaDescribedBy="date_of_birth_help"
+                                        hasError={Boolean(errors.date_of_birth)}
                                     />
-                                    <p className="text-[11px] text-zinc-500">
+                                    <p id="date_of_birth_help" className="text-[11px] text-zinc-500">
                                         Used to enforce the 18+ requirement. Your exact date of birth is never shared.
                                     </p>
                                     {errors.date_of_birth && (

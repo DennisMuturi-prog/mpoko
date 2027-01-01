@@ -1,8 +1,9 @@
 import { Form, Link, router, usePage } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 
+import { LocationPermissionModal } from '@/components/LocationPermissionModal';
 import { AppShell, WORKER_HEARTBEAT_EVENT } from '@/layouts/AppShell';
-import { describeGeolocationError, type GeolocationErrorInfo } from '@/lib/geolocation';
+import { describeGeolocationError, type GeolocationErrorInfo, useLocationPermission } from '@/lib/geolocation';
 import type {
     OnlineReadiness,
     SexWorkerProfile,
@@ -108,7 +109,10 @@ export default function Dashboard({
     const [toggling, setToggling] = useState(false);
     const [locating, setLocating] = useState(false);
     const [geoError, setGeoError] = useState<GeoErrorState>(null);
+    const [showLocationModal, setShowLocationModal] = useState(false);
     const [lastSeenAt, setLastSeenAt] = useState<string | null>(profile.last_seen_at);
+
+    const { markGranted, markDenied, checkPermissionNow } = useLocationPermission();
 
     useEffect(() => {
         setLastSeenAt(profile.last_seen_at);
@@ -132,7 +136,7 @@ export default function Dashboard({
         };
     }, []);
 
-    function handleGoOnline() {
+    function requestLocationAndGoOnline() {
         setGeoError(null);
 
         if (typeof window === 'undefined' || !('geolocation' in navigator)) {
@@ -147,6 +151,7 @@ export default function Dashboard({
         navigator.geolocation.getCurrentPosition(
             (position) => {
                 setLocating(false);
+                markGranted();
                 setToggling(true);
                 router.put(
                     '/worker/availability',
@@ -163,10 +168,33 @@ export default function Dashboard({
             },
             (error) => {
                 setLocating(false);
-                setGeoError(describeGeolocationError(error, 'worker_online'));
+                const described = describeGeolocationError(error, 'worker_online');
+                if (described.denied) {
+                    markDenied();
+                }
+                setGeoError(described);
             },
             { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
         );
+    }
+
+    async function handleGoOnline() {
+        if (locating || toggling) {
+            return;
+        }
+
+        const currentPermission = await checkPermissionNow();
+        if (currentPermission === 'granted') {
+            requestLocationAndGoOnline();
+            return;
+        }
+
+        setShowLocationModal(true);
+    }
+
+    function handleConfirmGoOnlineLocation() {
+        setShowLocationModal(false);
+        requestLocationAndGoOnline();
     }
 
     function handleGoOffline() {
@@ -239,7 +267,7 @@ export default function Dashboard({
                             {profile.availability === 'offline' && readiness.ready && (
                                 <button
                                     type="button"
-                                    onClick={handleGoOnline}
+                                    onClick={requestLocationAndGoOnline}
                                     disabled={locating || toggling}
                                     className="rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-300 disabled:opacity-60"
                                 >
@@ -304,7 +332,7 @@ export default function Dashboard({
                                     </p>
                                     <button
                                         type="button"
-                                        onClick={handleGoOnline}
+                                        onClick={() => void handleGoOnline()}
                                         disabled={locating || toggling}
                                         className="w-full rounded-xl bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:opacity-60"
                                     >
@@ -541,6 +569,14 @@ export default function Dashboard({
                     </Link>
                 </div>
             </section>
+
+            <LocationPermissionModal
+                open={showLocationModal}
+                reason="worker_online"
+                busy={locating}
+                onConfirm={handleConfirmGoOnlineLocation}
+                onCancel={() => setShowLocationModal(false)}
+            />
         </AppShell>
     );
 }

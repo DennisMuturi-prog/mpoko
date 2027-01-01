@@ -2,9 +2,10 @@ import { Link, router } from '@inertiajs/react';
 import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 
 import { FuzzyScanMap } from '@/components/FuzzyScanMap';
+import { LocationPermissionModal } from '@/components/LocationPermissionModal';
 import { AppShell } from '@/layouts/AppShell';
 import { formatKes } from '@/lib/format';
-import { describeGeolocationError, type GeolocationErrorInfo } from '@/lib/geolocation';
+import { describeGeolocationError, type GeolocationErrorInfo, useLocationPermission } from '@/lib/geolocation';
 import type { ScanFilters, ScanResultCard, Service } from '@/types/mpoko';
 
 interface Props {
@@ -15,6 +16,12 @@ interface Props {
 }
 
 type GeoErrorState = GeolocationErrorInfo | null;
+
+interface PendingScanRequest {
+    radiusKm: number;
+    serviceId: string;
+    maxRateKes: string;
+}
 
 function buildQueryParams(
     lat: number,
@@ -66,13 +73,39 @@ export default function Scan({ services, results, hasLocation, filters }: Props)
     const [locating, setLocating] = useState(false);
     const [scanning, setScanning] = useState(false);
     const [geoError, setGeoError] = useState<GeoErrorState>(null);
+    const [pendingScan, setPendingScan] = useState<PendingScanRequest | null>(null);
+    const [showFloatingScan, setShowFloatingScan] = useState(false);
     const autoRequestedRef = useRef(false);
+    const heroScanRef = useRef<HTMLDivElement | null>(null);
+
+    const { permissionState, isGranted, isDenied, markGranted, markDenied, checkPermissionNow } =
+        useLocationPermission();
 
     useEffect(() => {
         setRadiusKm(filters.radius_km);
         setServiceId(filters.service_id ? String(filters.service_id) : '');
         setMaxRateKes(filters.max_rate_kes ? String(filters.max_rate_kes) : '');
     }, [filters.radius_km, filters.service_id, filters.max_rate_kes]);
+
+    useEffect(() => {
+        const heroEl = heroScanRef.current;
+        if (!heroEl || typeof IntersectionObserver === 'undefined') {
+            return;
+        }
+
+        const observer = new IntersectionObserver(
+            (entries) => {
+                const entry = entries[0];
+                if (entry) {
+                    setShowFloatingScan(!entry.isIntersecting);
+                }
+            },
+            { threshold: 0.15 },
+        );
+
+        observer.observe(heroEl);
+        return () => observer.disconnect();
+    }, []);
 
     const executeScan = useCallback(
         (lat: number, lng: number, nextRadius: number, nextServiceId: string, nextMaxRate: string) => {
@@ -104,6 +137,7 @@ export default function Scan({ services, results, hasLocation, filters }: Props)
             navigator.geolocation.getCurrentPosition(
                 (position) => {
                     setLocating(false);
+                    markGranted();
                     executeScan(
                         position.coords.latitude,
                         position.coords.longitude,
@@ -114,21 +148,51 @@ export default function Scan({ services, results, hasLocation, filters }: Props)
                 },
                 (error) => {
                     setLocating(false);
-                    setGeoError(describeGeolocationError(error, 'scan'));
+                    const described = describeGeolocationError(error, 'scan');
+                    if (described.denied) {
+                        markDenied();
+                    }
+                    setGeoError(described);
                 },
                 { enableHighAccuracy: false, timeout: 15000, maximumAge: 60000 },
             );
         },
-        [executeScan],
+        [executeScan, markDenied, markGranted],
     );
 
+    // Only auto-scan on load when location permission has ALREADY been granted.
+    // Otherwise wait until the user taps Scan so we can explain why location is needed first.
     useEffect(() => {
-        if (hasLocation || autoRequestedRef.current) {
+        if (hasLocation || autoRequestedRef.current || permissionState !== 'granted') {
             return;
         }
         autoRequestedRef.current = true;
         requestLocationAndScan(filters.radius_km, serviceId, maxRateKes);
-    }, [hasLocation, filters.radius_km, serviceId, maxRateKes, requestLocationAndScan]);
+    }, [hasLocation, permissionState, filters.radius_km, serviceId, maxRateKes, requestLocationAndScan]);
+
+    async function handleScanTrigger(nextRadius: number, nextServiceId: string, nextMaxRate: string) {
+        if (locating || scanning) {
+            return;
+        }
+
+        const currentPermission = await checkPermissionNow();
+        if (currentPermission === 'granted') {
+            requestLocationAndScan(nextRadius, nextServiceId, nextMaxRate);
+            return;
+        }
+
+        setPendingScan({
+            radiusKm: nextRadius,
+            serviceId: nextServiceId,
+            maxRateKes: nextMaxRate,
+        });
+    }
+
+    function handleConfirmPermissionModal() {
+        const target = pendingScan ?? { radiusKm, serviceId, maxRateKes };
+        setPendingScan(null);
+        requestLocationAndScan(target.radiusKm, target.serviceId, target.maxRateKes);
+    }
 
     function handleFilterSubmit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
@@ -137,7 +201,7 @@ export default function Scan({ services, results, hasLocation, filters }: Props)
             return;
         }
 
-        requestLocationAndScan(radiusKm, serviceId, maxRateKes);
+        void handleScanTrigger(radiusKm, serviceId, maxRateKes);
     }
 
     function handleClearFilters() {
@@ -150,6 +214,8 @@ export default function Scan({ services, results, hasLocation, filters }: Props)
     }
 
     const profileQueryString = buildProfileQueryString(filters);
+    const locationReady = isGranted || hasLocation;
+    const isBusy = locating || scanning;
 
     return (
         <AppShell title="Scan">
@@ -161,14 +227,90 @@ export default function Scan({ services, results, hasLocation, filters }: Props)
                             Scan Nearby Sex Workers
                         </h1>
                     </div>
-                    <button
-                        type="button"
-                        onClick={() => requestLocationAndScan(radiusKm, serviceId, maxRateKes)}
-                        disabled={locating || scanning}
-                        className="shrink-0 rounded-xl bg-rose-500 px-3 py-2 text-xs font-semibold text-white transition hover:bg-rose-400 disabled:opacity-60"
-                    >
-                        {locating ? 'Locating...' : scanning ? 'Scanning...' : 'Use My Location'}
-                    </button>
+
+                    {locationReady ? (
+                        <span
+                            role="status"
+                            className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-300"
+                        >
+                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                            Location Ready
+                        </span>
+                    ) : isDenied ? (
+                        <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-200">
+                            <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+                            Location Blocked
+                        </span>
+                    ) : null}
+                </div>
+
+                <div
+                    ref={heroScanRef}
+                    className="relative mt-4 overflow-hidden rounded-2xl border border-rose-500/25 bg-gradient-to-b from-rose-500/10 via-zinc-950/90 to-zinc-950 px-4 py-5 text-center"
+                >
+                    <div className="relative mx-auto inline-flex items-center justify-center">
+                        {!isBusy && (
+                            <>
+                                <span
+                                    aria-hidden="true"
+                                    className="mpoko-scan-pulse-ring pointer-events-none absolute -inset-2 rounded-full border border-rose-500/50 bg-rose-500/15"
+                                />
+                                <span
+                                    aria-hidden="true"
+                                    className="mpoko-scan-pulse-ring-delayed pointer-events-none absolute -inset-2 rounded-full border border-rose-400/40"
+                                />
+                            </>
+                        )}
+
+                        <button
+                            type="button"
+                            onClick={() => void handleScanTrigger(radiusKm, serviceId, maxRateKes)}
+                            disabled={isBusy}
+                            className={`relative inline-flex cursor-pointer items-center gap-2.5 rounded-full bg-gradient-to-r from-rose-500 via-rose-500 to-pink-600 px-6 py-3.5 text-sm font-semibold text-white transition hover:from-rose-400 hover:to-pink-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-300 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-950 disabled:cursor-wait disabled:opacity-75 ${
+                                isBusy ? '' : 'mpoko-scan-pulse-button'
+                            }`}
+                        >
+                            <span className="relative flex h-5 w-5 items-center justify-center">
+                                {isBusy ? (
+                                    <svg
+                                        viewBox="0 0 24 24"
+                                        fill="none"
+                                        aria-hidden="true"
+                                        className="h-5 w-5 animate-spin"
+                                        stroke="currentColor"
+                                        strokeWidth={2}
+                                    >
+                                        <path strokeLinecap="round" d="M12 3a9 9 0 0 1 9 9" />
+                                        <circle cx="12" cy="12" r="9" className="opacity-25" />
+                                    </svg>
+                                ) : (
+                                    <svg
+                                        viewBox="0 0 24 24"
+                                        fill="none"
+                                        aria-hidden="true"
+                                        className="h-5 w-5"
+                                        stroke="currentColor"
+                                        strokeWidth={1.9}
+                                    >
+                                        <circle cx="12" cy="12" r="3" fill="currentColor" />
+                                        <path
+                                            strokeLinecap="round"
+                                            d="M7.5 16.5a6.5 6.5 0 0 1 0-9m9 0a6.5 6.5 0 0 1 0 9M4.75 19.25a10.25 10.25 0 0 1 0-14.5m14.5 0a10.25 10.25 0 0 1 0 14.5"
+                                        />
+                                    </svg>
+                                )}
+                            </span>
+                            <span>
+                                {locating ? 'Locating You...' : scanning ? 'Scanning Local Area...' : 'Scan Local Area'}
+                            </span>
+                        </button>
+                    </div>
+
+                    <p className="mt-3 text-xs text-zinc-300">
+                        {hasLocation
+                            ? `Tap to refresh verified Online Sex Workers within ${radiusKm} km of you.`
+                            : `Discover verified Online Sex Workers nearby within ${radiusKm} km — approximate distance only.`}
+                    </p>
                 </div>
 
                 {geoError && (
@@ -190,7 +332,7 @@ export default function Scan({ services, results, hasLocation, filters }: Props)
                         <button
                             type="button"
                             onClick={() => requestLocationAndScan(radiusKm, serviceId, maxRateKes)}
-                            disabled={locating || scanning}
+                            disabled={isBusy}
                             className="rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-300 disabled:opacity-60"
                         >
                             {locating ? 'Requesting Location...' : 'Retry Location'}
@@ -267,7 +409,7 @@ export default function Scan({ services, results, hasLocation, filters }: Props)
                     <div className="flex items-center gap-2">
                         <button
                             type="submit"
-                            disabled={locating || scanning}
+                            disabled={isBusy}
                             className="flex-1 rounded-xl bg-zinc-100 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-white disabled:opacity-60"
                         >
                             {scanning ? 'Updating Scan...' : hasLocation ? 'Apply Filters' : 'Scan Nearby'}
@@ -308,10 +450,10 @@ export default function Scan({ services, results, hasLocation, filters }: Props)
             <section className="space-y-3">
                 {!hasLocation ? (
                     <div className="rounded-2xl border border-dashed border-zinc-800 bg-zinc-900/40 p-6 text-center">
-                        <p className="text-sm font-medium text-zinc-200">Share your location to run a Scan</p>
+                        <p className="text-sm font-medium text-zinc-200">Ready to explore your local area?</p>
                         <p className="mt-1 text-xs leading-5 text-zinc-400">
-                            Tap &ldquo;Use My Location&rdquo; above to discover verified Online Sex Workers sorted
-                            nearest-first by approximate distance.
+                            Tap <span className="font-semibold text-rose-300">Scan Local Area</span> above to discover
+                            verified Online Sex Workers sorted nearest-first by approximate distance.
                         </p>
                     </div>
                 ) : results.length === 0 ? (
@@ -386,6 +528,31 @@ export default function Scan({ services, results, hasLocation, filters }: Props)
                     ))
                 )}
             </section>
+
+            {showFloatingScan && (
+                <div className="pointer-events-none fixed inset-x-0 bottom-20 z-20 flex justify-center px-4">
+                    <button
+                        type="button"
+                        onClick={() => void handleScanTrigger(radiusKm, serviceId, maxRateKes)}
+                        disabled={isBusy}
+                        aria-label="Scan local area now"
+                        className={`pointer-events-auto inline-flex cursor-pointer items-center gap-2 rounded-full border border-rose-400/40 bg-gradient-to-r from-rose-500 to-pink-600 px-5 py-2.5 text-xs font-semibold text-white transition hover:from-rose-400 hover:to-pink-500 disabled:cursor-wait disabled:opacity-75 ${
+                            isBusy ? '' : 'mpoko-scan-pulse-button'
+                        }`}
+                    >
+                        <span className="h-2 w-2 rounded-full bg-white" />
+                        <span>{isBusy ? 'Scanning...' : 'Scan Local Area'}</span>
+                    </button>
+                </div>
+            )}
+
+            <LocationPermissionModal
+                open={pendingScan !== null}
+                reason="scan"
+                busy={locating}
+                onConfirm={handleConfirmPermissionModal}
+                onCancel={() => setPendingScan(null)}
+            />
         </AppShell>
     );
 }

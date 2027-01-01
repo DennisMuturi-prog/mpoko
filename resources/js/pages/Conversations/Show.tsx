@@ -2,13 +2,19 @@ import { Link, router, useForm, usePage } from '@inertiajs/react';
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { LinkUpNavigationMap } from '@/components/LinkUpNavigationMap';
+import { LocationPermissionModal } from '@/components/LocationPermissionModal';
 import { SafetyActions } from '@/components/SafetyActions';
 import { ServiceBundleDisplay } from '@/components/ServiceBundleDisplay';
 import { ServiceBundlePicker } from '@/components/ServiceBundlePicker';
 import { AppShell } from '@/layouts/AppShell';
 import { getEcho, readXsrfToken } from '@/lib/echo';
 import { formatKes } from '@/lib/format';
-import { describeGeolocationError, type GeolocationErrorInfo } from '@/lib/geolocation';
+import {
+    describeGeolocationError,
+    type GeolocationErrorInfo,
+    type LocationPermissionReason,
+    useLocationPermission,
+} from '@/lib/geolocation';
 import type {
     ConversationClosedPayload,
     ConversationDetail,
@@ -254,6 +260,8 @@ export default function ConversationsShow({
     const [isWatchingLive, setIsWatchingLive] = useState(false);
     const [locationBusy, setLocationBusy] = useState<'live' | 'pin' | 'stop' | null>(null);
     const [locationError, setLocationError] = useState<LocationErrorState>(null);
+    const [pendingLocationReason, setPendingLocationReason] = useState<LocationPermissionReason | null>(null);
+    const { markGranted, markDenied, checkPermissionNow } = useLocationPermission();
     const [lastLocationSentAt, setLastLocationSentAt] = useState<string | null>(null);
     const [showManualPinForm, setShowManualPinForm] = useState(false);
     const [manualPinLat, setManualPinLat] = useState('');
@@ -905,7 +913,7 @@ export default function ConversationsShow({
         [clearLiveWatch, updateLinkUps],
     );
 
-    const handleShareLiveLocation = () => {
+    const startLiveLocationSharing = () => {
         if (!linkUp || !isLocationShareableStatus(linkUp.status)) {
             return;
         }
@@ -927,6 +935,7 @@ export default function ConversationsShow({
 
         navigator.geolocation.getCurrentPosition(
             (position) => {
+                markGranted();
                 void (async () => {
                     const ok = await sendEnjoyerLocation(
                         targetLinkUpId,
@@ -963,6 +972,7 @@ export default function ConversationsShow({
                             const described = describeGeolocationError(watchErr, 'link_up');
                             setLocationError(described);
                             if (described.denied) {
+                                markDenied();
                                 clearLiveWatch();
                                 setShowManualPinForm(true);
                             }
@@ -976,6 +986,7 @@ export default function ConversationsShow({
                 const described = describeGeolocationError(error, 'link_up');
                 setLocationError(described);
                 if (described.denied) {
+                    markDenied();
                     setShowManualPinForm(true);
                 }
             },
@@ -983,7 +994,21 @@ export default function ConversationsShow({
         );
     };
 
-    const handleDropFallbackPinFromGPS = () => {
+    const handleShareLiveLocation = async () => {
+        if (!linkUp || !isLocationShareableStatus(linkUp.status) || locationBusy !== null) {
+            return;
+        }
+
+        const currentPermission = await checkPermissionNow();
+        if (currentPermission === 'granted') {
+            startLiveLocationSharing();
+            return;
+        }
+
+        setPendingLocationReason('link_up_live');
+    };
+
+    const startDropFallbackPinFromGPS = () => {
         if (!linkUp || !isLocationShareableStatus(linkUp.status)) {
             return;
         }
@@ -1000,6 +1025,7 @@ export default function ConversationsShow({
 
         navigator.geolocation.getCurrentPosition(
             (position) => {
+                markGranted();
                 void (async () => {
                     const lat = position.coords.latitude;
                     const lng = position.coords.longitude;
@@ -1012,11 +1038,38 @@ export default function ConversationsShow({
             (error) => {
                 setLocationBusy(null);
                 const described = describeGeolocationError(error, 'link_up');
+                if (described.denied) {
+                    markDenied();
+                }
                 setLocationError(described);
                 setShowManualPinForm(true);
             },
             { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
         );
+    };
+
+    const handleDropFallbackPinFromGPS = async () => {
+        if (!linkUp || !isLocationShareableStatus(linkUp.status) || locationBusy !== null) {
+            return;
+        }
+
+        const currentPermission = await checkPermissionNow();
+        if (currentPermission === 'granted') {
+            startDropFallbackPinFromGPS();
+            return;
+        }
+
+        setPendingLocationReason('link_up_pin');
+    };
+
+    const handleConfirmLinkUpLocationModal = () => {
+        const reason = pendingLocationReason;
+        setPendingLocationReason(null);
+        if (reason === 'link_up_live') {
+            startLiveLocationSharing();
+        } else if (reason === 'link_up_pin') {
+            startDropFallbackPinFromGPS();
+        }
     };
 
     const handleManualFallbackPinSubmit = async (event: FormEvent) => {
@@ -1534,7 +1587,7 @@ export default function ConversationsShow({
                                     <button
                                         type="button"
                                         disabled={locationBusy !== null}
-                                        onClick={handleShareLiveLocation}
+                                        onClick={() => void handleShareLiveLocation()}
                                         className="rounded-lg bg-emerald-500 px-3 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:opacity-50"
                                     >
                                         {locationBusy === 'live'
@@ -1547,7 +1600,7 @@ export default function ConversationsShow({
                                     <button
                                         type="button"
                                         disabled={locationBusy !== null}
-                                        onClick={handleDropFallbackPinFromGPS}
+                                        onClick={() => void handleDropFallbackPinFromGPS()}
                                         className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/20 disabled:opacity-50"
                                     >
                                         {locationBusy === 'pin' ? 'Dropping Pin...' : 'Drop Static Meeting-Point Pin'}
@@ -2039,6 +2092,13 @@ export default function ConversationsShow({
                     </p>
                 </section>
             )}
+            <LocationPermissionModal
+                open={pendingLocationReason !== null}
+                reason={pendingLocationReason ?? 'link_up_live'}
+                busy={locationBusy === 'live' || locationBusy === 'pin'}
+                onConfirm={handleConfirmLinkUpLocationModal}
+                onCancel={() => setPendingLocationReason(null)}
+            />
         </AppShell>
     );
 }

@@ -54,3 +54,37 @@ func TestAgeAtHandlesBirthdaysAndLeapDays(t *testing.T) {
 		})
 	}
 }
+
+func TestLatestAdultDOB(t *testing.T) {
+	cases := []struct {
+		name string
+		now  time.Time
+		want string
+	}{
+		{
+			name: "standard calendar day",
+			now:  time.Date(2026, time.June, 15, 18, 30, 0, 0, time.UTC),
+			want: "2008-06-15",
+		},
+		{
+			name: "leap day clamps to feb 28",
+			now:  time.Date(2028, time.February, 29, 12, 0, 0, 0, time.UTC),
+			want: "2010-02-28",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := models.LatestAdultDOB(tc.now)
+			if got.Format(time.DateOnly) != tc.want {
+				t.Fatalf("LatestAdultDOB(%s) = %s, want %s", tc.now.Format(time.DateOnly), got.Format(time.DateOnly), tc.want)
+			}
+			if age := models.AgeAt(got, tc.now); age != 18 {
+				t.Errorf("AgeAt(LatestAdultDOB, now) = %d, want 18", age)
+			}
+			if nextDayAge := models.AgeAt(got.AddDate(0, 0, 1), tc.now); nextDayAge != 17 {
+				t.Errorf("AgeAt(LatestAdultDOB+1d, now) = %d, want 17", nextDayAge)
+			}
+		})
+	}
+}

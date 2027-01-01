@@ -120,7 +120,7 @@ test('safety Block interrupts active En Route Link-Up live, stops location shari
         await goOnlineFromWorkerDashboard(workerPage);
 
         await enjoyerPage.goto('/scan');
-        await enjoyerPage.getByRole('button', { name: 'Use My Location' }).click();
+        await enjoyerPage.getByRole('button', { name: 'Scan Local Area' }).click();
         await expect(enjoyerPage).toHaveURL(/\/scan\?.*lat=/);
         await expect(enjoyerPage.locator('a', { hasText: workerDisplayName })).toHaveCount(0);
     } finally {

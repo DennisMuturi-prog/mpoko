@@ -115,6 +115,20 @@ func AgeAt(dob, now time.Time) int {
 	return years
 }
 
+func LatestAdultDOB(now time.Time) time.Time {
+	today := now.UTC()
+	targetYear := today.Year() - 18
+	day := today.Day()
+	if today.Month() == time.February && day == 29 {
+		feb29 := time.Date(targetYear, time.February, 29, 0, 0, 0, 0, time.UTC)
+		if feb29.Month() != time.February {
+			day = 28
+		}
+	}
+
+	return time.Date(targetYear, today.Month(), day, 0, 0, 0, 0, time.UTC)
+}
+
 func CurrentUser(ctx context.Context) *User {
 	return auth.User[User](ctx)
 }
