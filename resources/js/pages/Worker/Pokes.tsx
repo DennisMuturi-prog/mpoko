@@ -99,9 +99,14 @@ export default function WorkerPokes({ pokes: initialPokes }: Props) {
             );
         });
 
+        channel.listen('LinkUpUpdated', () => {
+            router.flushAll();
+        });
+
         return () => {
             channel.stopListening('PokeCreated');
             channel.stopListening('PokeUpdated');
+            channel.stopListening('LinkUpUpdated');
             echo.leave(channelName);
         };
     }, [userId]);

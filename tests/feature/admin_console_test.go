@@ -371,11 +371,7 @@ func TestAdminSuspensionCascadeLocksOutActiveSessionAndUnsuspensionRestoresLogin
 		"password": {"password"},
 	}).AssertRedirect("/worker").AssertOK().AssertAuthenticatedAs(&worker)
 
-	// Transition Link-Up to En Route and share live location + fallback pin.
-	client.ActingAs(&worker).
-		Post(fmt.Sprintf("/link-ups/%d/en-route", linkUp.ID), nil).
-		AssertRedirect(fmt.Sprintf("/conversations/%d", conv.ID))
-
+	// Share live location + fallback pin, then transition Link-Up to En Route.
 	client.ActingAs(&enjoyer).
 		PutJSON(fmt.Sprintf("/link-ups/%d/location", linkUp.ID), map[string]any{
 			"lat": -1.281111,
@@ -389,6 +385,10 @@ func TestAdminSuspensionCascadeLocksOutActiveSessionAndUnsuspensionRestoresLogin
 			"lng": 36.824444,
 		}).
 		AssertOK()
+
+	client.ActingAs(&worker).
+		Post(fmt.Sprintf("/link-ups/%d/en-route", linkUp.ID), nil).
+		AssertRedirect(fmt.Sprintf("/conversations/%d", conv.ID))
 
 	// Create a pending Poke targeting the Sex Worker.
 	pendingPoke := client.Create(factories.Poke.For(otherEnjoyer, "enjoyer").For(worker, "worker"), func(p *models.Poke) {
@@ -524,15 +524,15 @@ func TestAdminSuspensionCascadeLocksOutActiveSessionAndUnsuspensionRestoresLogin
 
 	// Scenario B: Suspending a Sex Enjoyer mid-En Route Link-Up releases the counterpart Busy Sex Worker to Offline.
 	workerB, enjoyerB, convB, linkUpB := createConfirmedLinkUpFixture(t, client, "Imani", "Malik")
-	client.ActingAs(&workerB).
-		Post(fmt.Sprintf("/link-ups/%d/en-route", linkUpB.ID), nil).
-		AssertRedirect(fmt.Sprintf("/conversations/%d", convB.ID))
 	client.ActingAs(&enjoyerB).
 		PutJSON(fmt.Sprintf("/link-ups/%d/location", linkUpB.ID), map[string]any{
 			"lat": -1.290001,
 			"lng": 36.810001,
 		}).
 		AssertOK()
+	client.ActingAs(&workerB).
+		Post(fmt.Sprintf("/link-ups/%d/en-route", linkUpB.ID), nil).
+		AssertRedirect(fmt.Sprintf("/conversations/%d", convB.ID))
 
 	client.ActingAs(&admin).
 		Post(fmt.Sprintf("/admin/users/%d/suspension", enjoyerB.ID), nil).

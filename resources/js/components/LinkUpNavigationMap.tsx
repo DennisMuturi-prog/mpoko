@@ -141,7 +141,7 @@ export function LinkUpNavigationMap({
     const modeBadge = hasLive ? (hasFallback ? 'Live GPS + Static Pin' : 'Live GPS') : 'Static Meeting-Point Pin';
 
     return (
-        <div className="space-y-3 rounded-xl border border-emerald-500/30 bg-zinc-950/90 p-3">
+        <div className="space-y-2 rounded-xl border border-emerald-500/30 bg-zinc-950/90 p-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                     <span
@@ -155,21 +155,20 @@ export function LinkUpNavigationMap({
             <div
                 ref={containerRef}
                 aria-label="Link-Up navigation map"
-                className="z-0 h-64 w-full overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950"
+                className="z-0 h-36 w-full overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950 sm:h-44"
             />
 
             <a
                 href={googleMapsHref}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400"
+                className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400"
             >
                 Open in Google Maps
             </a>
 
             <p className="text-[11px] leading-4 text-zinc-400">
-                Location sharing is ephemeral and stops permanently when you mark Arrived, cancel the Link-Up, Block, or
-                after 2 hours.
+                Location sharing stops permanently when you mark Arrived, cancel, Block, or after 2 hours.
             </p>
         </div>
     );

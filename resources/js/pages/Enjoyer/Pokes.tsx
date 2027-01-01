@@ -102,8 +102,13 @@ export default function EnjoyerPokes({ pokes: initialPokes }: Props) {
             );
         });
 
+        channel.listen('LinkUpUpdated', () => {
+            router.flushAll();
+        });
+
         return () => {
             channel.stopListening('PokeUpdated');
+            channel.stopListening('LinkUpUpdated');
             echo.leave(channelName);
         };
     }, [userId]);
@@ -120,7 +125,7 @@ export default function EnjoyerPokes({ pokes: initialPokes }: Props) {
             }
             reloading = true;
             router.reload({
-                only: ['pokes', 'flash'],
+                only: ['pokes'],
                 onFinish: () => {
                     reloading = false;
                 },

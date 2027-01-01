@@ -1,6 +1,15 @@
 import type * as Leaflet from 'leaflet';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import {
+    buildScanClusters,
+    CLUSTER_SPLIT_MAX_ZOOM,
+    countGroupedWorkers,
+    MIN_WORKER_SPACING_PX,
+    type ProjectedScanWorker,
+    type ScanMapCluster,
+    willClusterSplitAtZoom,
+} from '@/lib/scanClusters';
 import type { SavedScanMapViewport } from '@/lib/scanState';
 import type { ScanResultCard } from '@/types/mpoko';
 
@@ -13,27 +22,31 @@ export interface FuzzyScanMapProps {
     totalCount?: number;
     selectedWorkerId: number | null;
     onSelectWorker: (worker: ScanResultCard | null) => void;
+    onOpenList?: (scopedWorkers?: ScanResultCard[]) => void;
     initialViewport?: SavedScanMapViewport | null;
     onViewportChange?: (viewport: SavedScanMapViewport) => void;
 }
 
 let cachedLeaflet: typeof Leaflet | null = null;
 
-interface WorkerLayerEntry {
+interface RenderedClusterEntry {
+    cluster: ScanMapCluster;
     marker: Leaflet.Marker;
-    result: ScanResultCard;
-    rankIndex: number;
+    signature: string;
 }
 
-const MIN_WORKER_SPACING_PX = 54;
 const DEFAULT_MIN_NEIGHBORHOOD_ZOOM = 14;
-const DEFAULT_MAX_FIT_ZOOM = 15;
+const DEFAULT_MAX_FIT_ZOOM = CLUSTER_SPLIT_MAX_ZOOM;
 const FIT_PADDING_TOP_LEFT: [number, number] = [52, 68];
 const FIT_PADDING_BOTTOM_RIGHT: [number, number] = [52, 68];
 const FIT_TOTAL_PADDING: [number, number] = [
     FIT_PADDING_TOP_LEFT[0] + FIT_PADDING_BOTTOM_RIGHT[0],
     FIT_PADDING_TOP_LEFT[1] + FIT_PADDING_BOTTOM_RIGHT[1],
 ];
+
+function prefersReducedMotion(): boolean {
+    return typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
 
 function escapeHtml(text: string): string {
     return text
@@ -55,11 +68,15 @@ function getInitials(displayName: string): string {
     return `${parts[0][0] ?? ''}${parts[1][0] ?? ''}`.toUpperCase();
 }
 
-function buildWorkerMarkerHtml(result: ScanResultCard, isSelected: boolean): string {
-    const ariaLabel = escapeHtml(`${result.display_name}, ${result.distance_label}`);
-    const mediaHtml = result.cover_photo_url
+function buildMarkerMediaHtml(result: ScanResultCard): string {
+    return result.cover_photo_url
         ? `<img src="${escapeHtml(result.cover_photo_url)}" alt="" aria-hidden="true" />`
         : `<span class="mpoko-worker-marker-initials" aria-hidden="true">${escapeHtml(getInitials(result.display_name))}</span>`;
+}
+
+function buildWorkerMarkerHtml(result: ScanResultCard, isSelected: boolean): string {
+    const ariaLabel = escapeHtml(`${result.display_name}, ${result.distance_label}`);
+    const mediaHtml = buildMarkerMediaHtml(result);
 
     return `
         <button
@@ -75,66 +92,41 @@ function buildWorkerMarkerHtml(result: ScanResultCard, isSelected: boolean): str
     `;
 }
 
-function compareWorkerPriority(a: WorkerLayerEntry, b: WorkerLayerEntry, selectedWorkerId: number | null): number {
-    if (selectedWorkerId !== null) {
-        const aSelected = a.result.worker_id === selectedWorkerId;
-        const bSelected = b.result.worker_id === selectedWorkerId;
-        if (aSelected !== bSelected) {
-            return aSelected ? -1 : 1;
-        }
-    }
+function buildClusterMarkerHtml(cluster: ScanMapCluster, containsSelected: boolean, canSplit: boolean): string {
+    const leader = cluster.leader;
+    const actionHint = canSplit ? 'Zoom in to inspect' : 'View in List';
+    const ariaLabel = escapeHtml(
+        `${cluster.members.length} Online Sex Workers in this area, including ${leader.display_name}. ${actionHint}`,
+    );
+    const mediaHtml = buildMarkerMediaHtml(leader);
 
-    return a.rankIndex - b.rankIndex;
+    return `
+        <button
+            type="button"
+            data-cluster-marker="${leader.worker_id}"
+            data-cluster-count="${cluster.members.length}"
+            aria-label="${ariaLabel}"
+            class="mpoko-worker-marker mpoko-worker-marker-cluster${containsSelected ? ' is-selected' : ''}"
+        >
+            <span class="mpoko-worker-marker-media">${mediaHtml}</span>
+            <span class="mpoko-worker-marker-online" aria-hidden="true"></span>
+            <span class="mpoko-worker-marker-badge" aria-hidden="true">+${cluster.hiddenCount}</span>
+        </button>
+    `;
 }
 
-function getMarkerZIndexOffset(rankIndex: number, totalDisplayed: number, isSelected: boolean): number {
-    return isSelected ? 1000 : 100 + Math.max(0, totalDisplayed - rankIndex);
-}
-
-function syncMarkerSelectionState(entry: WorkerLayerEntry, totalDisplayed: number, isSelected: boolean): void {
-    entry.marker.setZIndexOffset(getMarkerZIndexOffset(entry.rankIndex, totalDisplayed, isSelected));
-    const markerButton = entry.marker.getElement()?.querySelector<HTMLElement>('[data-worker-marker]');
-    if (markerButton) {
-        markerButton.classList.toggle('is-selected', isSelected);
-        markerButton.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
-    }
-}
-
-function syncVisibleWorkerMarkers(
-    map: Leaflet.Map,
-    workerGroup: Leaflet.LayerGroup,
-    entries: Map<number, WorkerLayerEntry>,
-    selectedWorkerId: number | null,
+function getMarkerZIndexOffset(
+    clusterIndex: number,
+    totalClusters: number,
+    isSelected: boolean,
+    isCluster: boolean,
 ): number {
-    const totalDisplayed = entries.size;
-    const prioritized = Array.from(entries.values()).sort((a, b) => compareWorkerPriority(a, b, selectedWorkerId));
-
-    const acceptedPoints: Array<{ x: number; y: number }> = [];
-    const minDistSq = MIN_WORKER_SPACING_PX * MIN_WORKER_SPACING_PX;
-    let visibleCount = 0;
-
-    for (const entry of prioritized) {
-        const point = map.latLngToLayerPoint([entry.result.zone_lat, entry.result.zone_lng]);
-        const collidesWithHigherPriority = acceptedPoints.some((p) => {
-            const dx = p.x - point.x;
-            const dy = p.y - point.y;
-            return dx * dx + dy * dy < minDistSq;
-        });
-
-        if (!collidesWithHigherPriority) {
-            acceptedPoints.push({ x: point.x, y: point.y });
-            visibleCount += 1;
-
-            if (!workerGroup.hasLayer(entry.marker)) {
-                entry.marker.addTo(workerGroup);
-            }
-            syncMarkerSelectionState(entry, totalDisplayed, selectedWorkerId === entry.result.worker_id);
-        } else if (workerGroup.hasLayer(entry.marker)) {
-            workerGroup.removeLayer(entry.marker);
-        }
+    if (isSelected) {
+        return 1000;
     }
 
-    return visibleCount;
+    const baseOffset = isCluster ? 250 : 100;
+    return baseOffset + Math.max(0, totalClusters - clusterIndex);
 }
 
 function fitInitialNeighborhoodView(
@@ -190,6 +182,7 @@ export function FuzzyScanMap({
     totalCount,
     selectedWorkerId,
     onSelectWorker,
+    onOpenList,
     initialViewport = null,
     onViewportChange,
 }: FuzzyScanMapProps) {
@@ -198,22 +191,189 @@ export function FuzzyScanMap({
     const mapRef = useRef<Leaflet.Map | null>(null);
     const youLayerGroupRef = useRef<Leaflet.LayerGroup | null>(null);
     const workerLayerGroupRef = useRef<Leaflet.LayerGroup | null>(null);
-    const workerLayersRef = useRef<Map<number, WorkerLayerEntry>>(new Map());
+    const renderedClustersRef = useRef<RenderedClusterEntry[]>([]);
     const lastFittedSignatureRef = useRef<string | null>(null);
     const restoredViewportKeyRef = useRef<string | null>(null);
     const initialCenterRef = useRef({ lat: centerLat, lng: centerLng });
     const initialViewportRef = useRef<SavedScanMapViewport | null>(initialViewport);
     const scanKeyRef = useRef(scanKey);
+    const resultsRef = useRef(results);
     const selectedWorkerIdRef = useRef<number | null>(selectedWorkerId);
     const onSelectWorkerRef = useRef(onSelectWorker);
+    const onOpenListRef = useRef(onOpenList);
     const onViewportChangeRef = useRef(onViewportChange);
     const [mapReady, setMapReady] = useState(false);
-    const [visibleCount, setVisibleCount] = useState<number>(results.length);
+    const [groupedCount, setGroupedCount] = useState<number>(0);
 
     scanKeyRef.current = scanKey;
+    resultsRef.current = results;
     selectedWorkerIdRef.current = selectedWorkerId;
     onSelectWorkerRef.current = onSelectWorker;
+    onOpenListRef.current = onOpenList;
     onViewportChangeRef.current = onViewportChange;
+
+    const syncClusterMarkers = useCallback(() => {
+        const L = leafletRef.current;
+        const map = mapRef.current;
+        const workerGroup = workerLayerGroupRef.current;
+        if (!L || !map || !workerGroup) {
+            return;
+        }
+
+        const currentResults = resultsRef.current;
+        const currentSelectedWorkerId = selectedWorkerIdRef.current;
+        const projected: ProjectedScanWorker[] = currentResults.map((result, rankIndex) => {
+            const point = map.latLngToLayerPoint([result.zone_lat, result.zone_lng]);
+            return {
+                result,
+                rankIndex,
+                x: point.x,
+                y: point.y,
+            };
+        });
+
+        const clusters = buildScanClusters(projected, currentSelectedWorkerId, MIN_WORKER_SPACING_PX);
+        const currentZoom = map.getZoom();
+        const totalClusters = clusters.length;
+        const projectRounded = (lat: number, lng: number, zoom: number) => map.project([lat, lng], zoom).round();
+
+        const planned = clusters.map((cluster) => {
+            const isMultiWorker = cluster.members.length > 1;
+            const containsSelected =
+                currentSelectedWorkerId !== null &&
+                cluster.members.some((member) => member.worker_id === currentSelectedWorkerId);
+            const canSplit =
+                isMultiWorker &&
+                currentZoom < CLUSTER_SPLIT_MAX_ZOOM &&
+                willClusterSplitAtZoom(cluster.members, CLUSTER_SPLIT_MAX_ZOOM, projectRounded, MIN_WORKER_SPACING_PX);
+            const signature = `${cluster.id}:${cluster.leader.worker_id}:${cluster.lat}:${cluster.lng}:${canSplit ? 1 : 0}`;
+            return { cluster, isMultiWorker, containsSelected, canSplit, signature };
+        });
+
+        const previous = renderedClustersRef.current;
+        const canReuseMarkers =
+            planned.length === previous.length &&
+            planned.every((item, index) => item.signature === previous[index]?.signature);
+
+        if (canReuseMarkers) {
+            planned.forEach((item, clusterIndex) => {
+                const entry = previous[clusterIndex];
+                entry.cluster = item.cluster;
+                entry.marker.setZIndexOffset(
+                    getMarkerZIndexOffset(clusterIndex, totalClusters, item.containsSelected, item.isMultiWorker),
+                );
+                const selector = item.isMultiWorker ? '[data-cluster-marker]' : '[data-worker-marker]';
+                const markerButton = entry.marker.getElement()?.querySelector<HTMLElement>(selector);
+                if (markerButton) {
+                    markerButton.classList.toggle('is-selected', item.containsSelected);
+                    if (!item.isMultiWorker) {
+                        markerButton.setAttribute('aria-pressed', item.containsSelected ? 'true' : 'false');
+                    }
+                }
+            });
+            setGroupedCount(countGroupedWorkers(clusters));
+            return;
+        }
+
+        const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+        let focusedWorkerId: number | null = null;
+        if (activeEl instanceof HTMLElement && containerRef.current?.contains(activeEl)) {
+            const rawId = activeEl.dataset.workerMarker ?? activeEl.dataset.clusterMarker ?? null;
+            if (rawId !== null) {
+                const parsedId = Number(rawId);
+                if (Number.isFinite(parsedId)) {
+                    focusedWorkerId = parsedId;
+                }
+            }
+        }
+
+        const nextRendered: RenderedClusterEntry[] = [];
+
+        workerGroup.clearLayers();
+
+        planned.forEach(({ cluster, isMultiWorker, containsSelected, canSplit, signature }, clusterIndex) => {
+            const leader = cluster.leader;
+            const html = isMultiWorker
+                ? buildClusterMarkerHtml(cluster, containsSelected, canSplit)
+                : buildWorkerMarkerHtml(leader, containsSelected);
+
+            const markerIcon = L.divIcon({
+                className: 'mpoko-leaflet-div-icon',
+                html,
+                iconSize: [46, 46],
+                iconAnchor: [23, 23],
+            });
+            const marker = L.marker([cluster.lat, cluster.lng], {
+                icon: markerIcon,
+                zIndexOffset: getMarkerZIndexOffset(clusterIndex, totalClusters, containsSelected, isMultiWorker),
+                keyboard: false,
+            });
+
+            if (isMultiWorker) {
+                marker.on('click', (event) => {
+                    L.DomEvent.stopPropagation(event);
+                    onSelectWorkerRef.current(null);
+
+                    const zoomNow = map.getZoom();
+                    const splitAtTarget =
+                        zoomNow < CLUSTER_SPLIT_MAX_ZOOM &&
+                        willClusterSplitAtZoom(
+                            cluster.members,
+                            CLUSTER_SPLIT_MAX_ZOOM,
+                            (lat, lng, zoom) => map.project([lat, lng], zoom).round(),
+                            MIN_WORKER_SPACING_PX,
+                        );
+
+                    if (splitAtTarget) {
+                        const reducedMotion = prefersReducedMotion();
+                        const bounds = L.latLngBounds(
+                            cluster.members.map((member) => [member.zone_lat, member.zone_lng] as [number, number]),
+                        );
+                        const boundsZoom = map.getBoundsZoom(
+                            bounds,
+                            false,
+                            L.point(FIT_TOTAL_PADDING[0], FIT_TOTAL_PADDING[1]),
+                        );
+
+                        if (boundsZoom > zoomNow) {
+                            map.fitBounds(bounds, {
+                                paddingTopLeft: FIT_PADDING_TOP_LEFT,
+                                paddingBottomRight: FIT_PADDING_BOTTOM_RIGHT,
+                                maxZoom: CLUSTER_SPLIT_MAX_ZOOM,
+                                animate: !reducedMotion,
+                            });
+                        } else {
+                            map.setView([cluster.lat, cluster.lng], Math.min(CLUSTER_SPLIT_MAX_ZOOM, zoomNow + 1), {
+                                animate: !reducedMotion,
+                            });
+                        }
+                    } else {
+                        onOpenListRef.current?.(cluster.members);
+                    }
+                });
+            } else {
+                marker.on('click', (event) => {
+                    L.DomEvent.stopPropagation(event);
+                    onSelectWorkerRef.current(leader);
+                });
+            }
+
+            marker.addTo(workerGroup);
+            nextRendered.push({ cluster, marker, signature });
+        });
+
+        renderedClustersRef.current = nextRendered;
+        if (focusedWorkerId !== null) {
+            const targetEntry = nextRendered.find((entry) =>
+                entry.cluster.members.some((member) => member.worker_id === focusedWorkerId),
+            );
+            const targetBtn = targetEntry?.marker
+                .getElement()
+                ?.querySelector<HTMLElement>('[data-worker-marker], [data-cluster-marker]');
+            targetBtn?.focus({ preventScroll: true });
+        }
+        setGroupedCount(countGroupedWorkers(clusters));
+    }, []);
 
     useEffect(() => {
         if (typeof window === 'undefined' || !containerRef.current) {
@@ -278,13 +438,7 @@ export function FuzzyScanMap({
             });
             map.on('moveend', reportViewport);
             map.on('zoomend', () => {
-                const count = syncVisibleWorkerMarkers(
-                    map,
-                    workerGroup,
-                    workerLayersRef.current,
-                    selectedWorkerIdRef.current,
-                );
-                setVisibleCount(count);
+                syncClusterMarkers();
                 reportViewport();
             });
 
@@ -315,7 +469,7 @@ export function FuzzyScanMap({
         return () => {
             cancelled = true;
             resizeObserver?.disconnect();
-            workerLayersRef.current.clear();
+            renderedClustersRef.current = [];
             lastFittedSignatureRef.current = null;
             restoredViewportKeyRef.current = null;
             mapRef.current?.remove();
@@ -325,7 +479,7 @@ export function FuzzyScanMap({
             leafletRef.current = null;
             setMapReady(false);
         };
-    }, []);
+    }, [syncClusterMarkers]);
 
     // Render prominent "You" origin marker at the Sex Enjoyer's current Scan center.
     useEffect(() => {
@@ -352,7 +506,7 @@ export function FuzzyScanMap({
         }).addTo(youGroup);
     }, [mapReady, centerLat, centerLng]);
 
-    // Build fixed-coordinate worker markers from server-quantized + jittered zones only (ADR-0003).
+    // Build fixed-coordinate worker cluster markers from server-quantized + jittered zones only (ADR-0003).
     useEffect(() => {
         const L = leafletRef.current;
         const map = mapRef.current;
@@ -360,31 +514,6 @@ export function FuzzyScanMap({
         if (!mapReady || !L || !map || !workerGroup) {
             return;
         }
-
-        workerGroup.clearLayers();
-        workerLayersRef.current.clear();
-
-        results.forEach((result, rankIndex) => {
-            const isSelected = selectedWorkerIdRef.current === result.worker_id;
-
-            const markerIcon = L.divIcon({
-                className: 'mpoko-leaflet-div-icon',
-                html: buildWorkerMarkerHtml(result, isSelected),
-                iconSize: [46, 46],
-                iconAnchor: [23, 23],
-            });
-            const marker = L.marker([result.zone_lat, result.zone_lng], {
-                icon: markerIcon,
-                zIndexOffset: getMarkerZIndexOffset(rankIndex, results.length, isSelected),
-                keyboard: false,
-            });
-            marker.on('click', (event) => {
-                L.DomEvent.stopPropagation(event);
-                onSelectWorkerRef.current(result);
-            });
-
-            workerLayersRef.current.set(result.worker_id, { marker, result, rankIndex });
-        });
 
         const scanSignature = `${centerLat}:${centerLng}:${radiusKm}:${results
             .map((r) => `${r.worker_id}:${r.zone_lat}:${r.zone_lng}`)
@@ -405,9 +534,8 @@ export function FuzzyScanMap({
             });
         }
 
-        const count = syncVisibleWorkerMarkers(map, workerGroup, workerLayersRef.current, selectedWorkerIdRef.current);
-        setVisibleCount(count);
-    }, [mapReady, scanKey, centerLat, centerLng, radiusKm, results]);
+        syncClusterMarkers();
+    }, [mapReady, scanKey, centerLat, centerLng, radiusKm, results, syncClusterMarkers]);
 
     useEffect(() => {
         const map = mapRef.current;
@@ -416,14 +544,15 @@ export function FuzzyScanMap({
             return;
         }
 
-        const count = syncVisibleWorkerMarkers(map, workerGroup, workerLayersRef.current, selectedWorkerId);
-        setVisibleCount(count);
+        syncClusterMarkers();
 
         if (selectedWorkerId === null) {
             return;
         }
 
-        const selectedEntry = workerLayersRef.current.get(selectedWorkerId);
+        const selectedEntry = renderedClustersRef.current.find((entry) =>
+            entry.cluster.members.some((member) => member.worker_id === selectedWorkerId),
+        );
         if (!selectedEntry) {
             return;
         }
@@ -455,9 +584,9 @@ export function FuzzyScanMap({
         }
 
         if (dx !== 0 || dy !== 0) {
-            map.panBy([dx, dy], { animate: true, duration: 0.35 });
+            map.panBy([dx, dy], { animate: !prefersReducedMotion(), duration: 0.35 });
         }
-    }, [mapReady, selectedWorkerId]);
+    }, [mapReady, selectedWorkerId, syncClusterMarkers]);
 
     const handleCenterOnYou = useCallback(() => {
         const map = mapRef.current;
@@ -465,11 +594,9 @@ export function FuzzyScanMap({
             return;
         }
 
-        const prefersReducedMotion =
-            typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
         const targetZoom = Math.max(map.getZoom(), 14);
 
-        if (prefersReducedMotion) {
+        if (prefersReducedMotion()) {
             map.setView([centerLat, centerLng], targetZoom, { animate: false });
         } else {
             map.flyTo([centerLat, centerLng], targetZoom, { animate: true, duration: 0.35 });
@@ -477,13 +604,13 @@ export function FuzzyScanMap({
     }, [centerLat, centerLng]);
 
     const effectiveTotal = Math.max(totalCount ?? results.length, results.length);
-    const isPruned = visibleCount < results.length;
     const isServerCapped = effectiveTotal > results.length;
-    const statusPillText = isPruned
-        ? `Approximate locations · Top ${visibleCount} of ${effectiveTotal} · Zoom in`
-        : isServerCapped
-          ? `Approximate locations · Top ${results.length} of ${effectiveTotal}`
-          : 'Approximate locations';
+    const statusPillText =
+        groupedCount > 0
+            ? `Approximate locations · ${groupedCount} in clusters`
+            : isServerCapped
+              ? `Approximate locations · Top ${results.length} of ${effectiveTotal}`
+              : 'Approximate locations';
 
     return (
         <div className="mpoko-scan-map relative flex h-full w-full flex-1 flex-col">
@@ -494,10 +621,25 @@ export function FuzzyScanMap({
             />
 
             <div className="pointer-events-none absolute top-2.5 right-2.5 z-10 max-w-[calc(100%-3.75rem)]">
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-700/80 bg-zinc-950/90 px-2.5 py-1 text-[11px] font-medium text-zinc-200 shadow-lg shadow-black/40 backdrop-blur">
-                    <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-rose-400" />
-                    <span className="truncate">{statusPillText}</span>
-                </span>
+                {groupedCount > 0 && onOpenList ? (
+                    <button
+                        type="button"
+                        onClick={() => onOpenList()}
+                        aria-label={`Approximate locations, ${groupedCount} in clusters. View List`}
+                        className="pointer-events-auto inline-flex min-h-[32px] max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-zinc-700/90 bg-zinc-950/92 py-1 pr-1.5 pl-2.5 text-[11px] font-medium whitespace-nowrap text-zinc-200 shadow-lg shadow-black/40 backdrop-blur transition hover:border-rose-500/60 hover:bg-zinc-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-400"
+                    >
+                        <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-rose-400" />
+                        <span className="min-w-0 truncate">{statusPillText}</span>
+                        <span className="shrink-0 rounded-full bg-rose-500/20 px-2 py-0.5 text-[10px] font-semibold text-rose-200 ring-1 ring-rose-400/40">
+                            View List
+                        </span>
+                    </button>
+                ) : (
+                    <span className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-zinc-700/80 bg-zinc-950/90 px-2.5 py-1 text-[11px] font-medium text-zinc-200 shadow-lg shadow-black/40 backdrop-blur">
+                        <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-rose-400" />
+                        <span className="truncate">{statusPillText}</span>
+                    </span>
+                )}
             </div>
 
             <button

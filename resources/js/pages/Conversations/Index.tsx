@@ -1,4 +1,4 @@
-import { Link, usePage } from '@inertiajs/react';
+import { Link, router, usePage } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 
 import { ServiceBundleDisplay } from '@/components/ServiceBundleDisplay';
@@ -90,6 +90,7 @@ export default function ConversationsIndex({ conversations: initialConversations
         const channelName = `users.${user.id}`;
         const channel = echo.private(channelName);
         channel.listen('ConversationClosed', (payload: ConversationClosedPayload) => {
+            router.flushAll();
             setConversations((current) =>
                 current.map((conv) =>
                     conv.id === payload.conversation_id
@@ -98,9 +99,13 @@ export default function ConversationsIndex({ conversations: initialConversations
                 ),
             );
         });
+        channel.listen('LinkUpUpdated', () => {
+            router.flushAll();
+        });
 
         return () => {
             channel.stopListening('ConversationClosed');
+            channel.stopListening('LinkUpUpdated');
             echo.leave(channelName);
         };
     }, [user]);

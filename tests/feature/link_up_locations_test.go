@@ -425,16 +425,16 @@ func TestLinkUpLocationPurgeOnManualStopArrivalCancellationAndTwoHourTimeout(t *
 		client, broadcasts := newReverbTestClient(t)
 		worker, enjoyer, conv, linkUp := createConfirmedLinkUpFixture(t, client, "Binti", "Rami")
 
-		client.ActingAs(&worker).
-			Post(fmt.Sprintf("/link-ups/%d/en-route", linkUp.ID), nil).
-			AssertRedirect(fmt.Sprintf("/conversations/%d", conv.ID))
-
 		client.ActingAs(&enjoyer).
 			PutJSON(fmt.Sprintf("/link-ups/%d/location", linkUp.ID), map[string]any{
 				"lat": -1.301234,
 				"lng": 36.791234,
 			}).
 			AssertOK()
+
+		client.ActingAs(&worker).
+			Post(fmt.Sprintf("/link-ups/%d/en-route", linkUp.ID), nil).
+			AssertRedirect(fmt.Sprintf("/conversations/%d", conv.ID))
 
 		client.ActingAs(&worker).
 			Post(fmt.Sprintf("/link-ups/%d/arrival", linkUp.ID), nil).
@@ -471,16 +471,16 @@ func TestLinkUpLocationPurgeOnManualStopArrivalCancellationAndTwoHourTimeout(t *
 		client, broadcasts := newReverbTestClient(t)
 		worker, enjoyer, conv, linkUp := createConfirmedLinkUpFixture(t, client, "Celine", "Omar")
 
-		client.ActingAs(&worker).
-			Post(fmt.Sprintf("/link-ups/%d/en-route", linkUp.ID), nil).
-			AssertRedirect(fmt.Sprintf("/conversations/%d", conv.ID))
-
 		client.ActingAs(&enjoyer).
 			PutJSON(fmt.Sprintf("/link-ups/%d/fallback-pin", linkUp.ID), map[string]any{
 				"lat": -1.315678,
 				"lng": 36.785678,
 			}).
 			AssertOK()
+
+		client.ActingAs(&worker).
+			Post(fmt.Sprintf("/link-ups/%d/en-route", linkUp.ID), nil).
+			AssertRedirect(fmt.Sprintf("/conversations/%d", conv.ID))
 
 		client.ActingAs(&enjoyer).
 			Post(fmt.Sprintf("/link-ups/%d/cancellation", linkUp.ID), nil).

@@ -3,11 +3,13 @@ import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } fro
 
 import { FuzzyScanMap } from '@/components/FuzzyScanMap';
 import { LocationPermissionModal } from '@/components/LocationPermissionModal';
+import { PokeModal } from '@/components/PokeModal';
 import { formatKes } from '@/lib/format';
 import { describeGeolocationError, type GeolocationErrorInfo, useLocationPermission } from '@/lib/geolocation';
 import {
     buildScanStateKey,
     readSavedScanState,
+    reconcileScopedWorkerIds,
     type SavedScanMapViewport,
     saveScanState,
     type ScanViewMode,
@@ -157,6 +159,14 @@ export default function Scan({ services, results, totalCount, hasLocation, filte
         const savedId = initialSavedState?.selectedWorkerId ?? null;
         return savedId !== null && results.some((item) => item.worker_id === savedId) ? savedId : null;
     });
+    const [scopedWorkerIds, setScopedWorkerIds] = useState<number[] | null>(() =>
+        reconcileScopedWorkerIds(
+            initialSavedState?.scopedWorkerIds,
+            results.map((item) => item.worker_id),
+        ),
+    );
+    const [pokeModalOpen, setPokeModalOpen] = useState(false);
+    const [pokeServiceIds, setPokeServiceIds] = useState<number[]>([]);
     const [mapViewport, setMapViewport] = useState<SavedScanMapViewport | null>(
         () => initialSavedState?.viewport ?? null,
     );
@@ -234,6 +244,31 @@ export default function Scan({ services, results, totalCount, hasLocation, filte
         }
     }, [results, selectedWorkerId]);
 
+    // Keep any area-scoped worker list aligned with the latest Scan results.
+    useEffect(() => {
+        const availableIds = results.map((item) => item.worker_id);
+        setScopedWorkerIds((prev) => {
+            const next = reconcileScopedWorkerIds(prev, availableIds);
+            if (prev === next) {
+                return prev;
+            }
+            if (
+                prev !== null &&
+                next !== null &&
+                prev.length === next.length &&
+                prev.every((id, index) => id === next[index])
+            ) {
+                return prev;
+            }
+            return next;
+        });
+    }, [results]);
+
+    useEffect(() => {
+        setPokeModalOpen(false);
+        setPokeServiceIds([]);
+    }, [selectedWorkerId]);
+
     // Persist Scan UI and map viewport in memory so returning from a profile restores state seamlessly.
     useEffect(() => {
         if (!hasLocation || userId === null) {
@@ -245,6 +280,7 @@ export default function Scan({ services, results, totalCount, hasLocation, filte
             scanKey,
             viewMode,
             selectedWorkerId,
+            scopedWorkerIds,
             lastScannedAt,
             lastScanWasAuto,
             locationAccuracyM,
@@ -257,6 +293,7 @@ export default function Scan({ services, results, totalCount, hasLocation, filte
         scanKey,
         viewMode,
         selectedWorkerId,
+        scopedWorkerIds,
         lastScannedAt,
         lastScanWasAuto,
         locationAccuracyM,
@@ -302,6 +339,7 @@ export default function Scan({ services, results, totalCount, hasLocation, filte
                     setLastScannedAt(completedAt);
                     setNowMs(completedAt);
                     setLastScanWasAuto(trigger === 'auto');
+                    setScopedWorkerIds(null);
                     setGeoError(null);
                     setRequestError(null);
                     setFiltersOpen(false);
@@ -552,12 +590,36 @@ export default function Scan({ services, results, totalCount, hasLocation, filte
         setSelectedWorkerId(worker ? worker.worker_id : null);
     }, []);
 
+    const handleOpenListFromMap = useCallback((scopedWorkers?: ScanResultCard[]) => {
+        if (scopedWorkers && scopedWorkers.length > 0) {
+            setScopedWorkerIds(scopedWorkers.map((worker) => worker.worker_id));
+        } else {
+            setScopedWorkerIds(null);
+        }
+        setSelectedWorkerId(null);
+        setViewMode('list');
+        if (typeof window !== 'undefined') {
+            window.scrollTo({ top: 0, behavior: 'auto' });
+        }
+    }, []);
+
     const profileQueryString = useMemo(() => buildProfileQueryString(filters), [filters]);
     const selectedWorker = useMemo(
         () =>
             selectedWorkerId !== null ? (results.find((item) => item.worker_id === selectedWorkerId) ?? null) : null,
         [results, selectedWorkerId],
     );
+    const { displayedListResults, isAreaScoped } = useMemo(() => {
+        if (scopedWorkerIds === null) {
+            return { displayedListResults: results, isAreaScoped: false };
+        }
+        const scopedSet = new Set(scopedWorkerIds);
+        const filtered = results.filter((item) => scopedSet.has(item.worker_id));
+        if (filtered.length === 0) {
+            return { displayedListResults: results, isAreaScoped: false };
+        }
+        return { displayedListResults: filtered, isAreaScoped: true };
+    }, [results, scopedWorkerIds]);
     const activeServiceName = useMemo(() => {
         if (filters.service_id === null) {
             return null;
@@ -676,7 +738,10 @@ export default function Scan({ services, results, totalCount, hasLocation, filte
                                 <button
                                     type="button"
                                     aria-pressed={viewMode === 'map'}
-                                    onClick={() => setViewMode('map')}
+                                    onClick={() => {
+                                        setViewMode('map');
+                                        setScopedWorkerIds(null);
+                                    }}
                                     className={`min-h-[38px] cursor-pointer rounded-lg px-2.5 text-xs font-semibold transition ${
                                         viewMode === 'map'
                                             ? 'bg-rose-500 text-white shadow-sm'
@@ -688,7 +753,10 @@ export default function Scan({ services, results, totalCount, hasLocation, filte
                                 <button
                                     type="button"
                                     aria-pressed={viewMode === 'list'}
-                                    onClick={() => setViewMode('list')}
+                                    onClick={() => {
+                                        setViewMode('list');
+                                        setScopedWorkerIds(null);
+                                    }}
                                     className={`min-h-[38px] cursor-pointer rounded-lg px-2.5 text-xs font-semibold transition ${
                                         viewMode === 'list'
                                             ? 'bg-rose-500 text-white shadow-sm'
@@ -881,6 +949,7 @@ export default function Scan({ services, results, totalCount, hasLocation, filte
                             totalCount={effectiveTotalCount}
                             selectedWorkerId={selectedWorkerId}
                             onSelectWorker={handleSelectWorker}
+                            onOpenList={handleOpenListFromMap}
                             initialViewport={mapViewport}
                             onViewportChange={handleViewportChange}
                         />
@@ -1041,15 +1110,57 @@ export default function Scan({ services, results, totalCount, hasLocation, filte
                                         </div>
                                     )}
 
-                                    <Link
-                                        key={selectedWorker.worker_id}
-                                        href={`/workers/${selectedWorker.worker_id}${profileQueryString}`}
-                                        prefetch="mount"
-                                        cacheFor={['15s', '60s']}
-                                        className="mt-3 flex min-h-[44px] w-full items-center justify-center rounded-xl bg-rose-500 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-rose-400"
-                                    >
-                                        View Profile
-                                    </Link>
+                                    <div className="mt-3 flex items-center gap-2">
+                                        <Link
+                                            key={selectedWorker.worker_id}
+                                            href={`/workers/${selectedWorker.worker_id}${profileQueryString}`}
+                                            prefetch="mount"
+                                            cacheFor={['15s', '60s']}
+                                            className="flex min-h-[44px] flex-1 items-center justify-center rounded-xl border border-zinc-700 bg-zinc-900 px-3.5 py-2.5 text-sm font-semibold text-zinc-100 transition hover:border-zinc-600 hover:bg-zinc-800 hover:text-white"
+                                        >
+                                            View Profile
+                                        </Link>
+
+                                        {selectedWorker.poke_eligibility.can_poke ? (
+                                            <button
+                                                type="button"
+                                                onClick={() => setPokeModalOpen(true)}
+                                                className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-rose-500 px-3.5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-rose-500/20 transition hover:bg-rose-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-300"
+                                            >
+                                                <svg
+                                                    viewBox="0 0 24 24"
+                                                    fill="currentColor"
+                                                    aria-hidden="true"
+                                                    className="h-4 w-4 shrink-0"
+                                                >
+                                                    <path d="M13 2 4.5 13.5H12L11 22l8.5-11.5H12L13 2Z" />
+                                                </svg>
+                                                <span>Poke</span>
+                                            </button>
+                                        ) : selectedWorker.poke_eligibility.existing_conversation_id !== null ? (
+                                            <Link
+                                                href={`/conversations/${selectedWorker.poke_eligibility.existing_conversation_id}`}
+                                                prefetch={['hover', 'click']}
+                                                cacheFor={['10s', '30s']}
+                                                className="flex min-h-[44px] flex-1 items-center justify-center rounded-xl bg-rose-500 px-3.5 py-2.5 text-sm font-semibold text-white transition hover:bg-rose-400"
+                                            >
+                                                Open Chat
+                                            </Link>
+                                        ) : selectedWorker.poke_eligibility.pending_poke_id !== null ? (
+                                            <Link
+                                                href="/pokes"
+                                                prefetch={['hover', 'click']}
+                                                cacheFor={['10s', '30s']}
+                                                className="flex min-h-[44px] flex-1 items-center justify-center rounded-xl border border-amber-400/40 bg-amber-400/10 px-3.5 py-2.5 text-sm font-semibold text-amber-200 transition hover:bg-amber-400/20"
+                                            >
+                                                Pending Poke
+                                            </Link>
+                                        ) : selectedWorker.poke_eligibility.code === 'decline_cooldown' ? (
+                                            <span className="flex min-h-[44px] flex-1 items-center justify-center rounded-xl border border-zinc-700 bg-zinc-950/80 px-3.5 py-2.5 text-xs font-medium text-zinc-400">
+                                                Cooldown
+                                            </span>
+                                        ) : null}
+                                    </div>
                                 </div>
                             </div>
                         )}
@@ -1070,7 +1181,42 @@ export default function Scan({ services, results, totalCount, hasLocation, filte
                             </div>
                         )}
 
-                        {isTruncated ? (
+                        {isAreaScoped ? (
+                            <div
+                                role="region"
+                                aria-label="Area filter"
+                                className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/30 bg-zinc-900/85 px-3 py-2.5"
+                            >
+                                <div className="min-w-0 basis-full sm:basis-auto sm:flex-1">
+                                    <p className="text-xs font-semibold text-white">
+                                        Showing {displayedListResults.length}{' '}
+                                        {displayedListResults.length === 1 ? 'Sex Worker' : 'Sex Workers'} in this area
+                                    </p>
+                                    <p className="mt-0.5 text-[11px] text-zinc-400">Ranked by distance &amp; ratings</p>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2">
+                                    {displayedListResults.length < results.length && (
+                                        <button
+                                            type="button"
+                                            onClick={() => setScopedWorkerIds(null)}
+                                            className="min-h-[36px] cursor-pointer rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-100 transition hover:border-zinc-600 hover:bg-zinc-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-400"
+                                        >
+                                            Show all {results.length}
+                                        </button>
+                                    )}
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setScopedWorkerIds(null);
+                                            setViewMode('map');
+                                        }}
+                                        className="min-h-[36px] cursor-pointer rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-1.5 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/25 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-400"
+                                    >
+                                        Back to Map
+                                    </button>
+                                </div>
+                            </div>
+                        ) : isTruncated ? (
                             <div className="mb-3 rounded-xl border border-zinc-800/80 bg-zinc-900/70 px-3 py-2 text-xs leading-5 text-zinc-300">
                                 Showing the top <span className="font-semibold text-white">{results.length}</span> of{' '}
                                 <span className="font-semibold text-white">{effectiveTotalCount}</span> Online Sex
@@ -1081,7 +1227,7 @@ export default function Scan({ services, results, totalCount, hasLocation, filte
                         )}
 
                         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                            {results.map((card) => (
+                            {displayedListResults.map((card) => (
                                 <Link
                                     key={card.worker_id}
                                     href={`/workers/${card.worker_id}${profileQueryString}`}
@@ -1164,6 +1310,18 @@ export default function Scan({ services, results, totalCount, hasLocation, filte
                     onConfirm={handleConfirmPermissionModal}
                     onCancel={() => setPendingScan(null)}
                 />
+
+                {selectedWorker && (
+                    <PokeModal
+                        open={pokeModalOpen && selectedWorker.poke_eligibility.can_poke}
+                        workerId={selectedWorker.worker_id}
+                        workerDisplayName={selectedWorker.display_name}
+                        services={selectedWorker.services}
+                        selectedServiceIds={pokeServiceIds}
+                        onChangeSelectedServiceIds={setPokeServiceIds}
+                        onClose={() => setPokeModalOpen(false)}
+                    />
+                )}
             </div>
         );
     }

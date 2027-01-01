@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, type Locator, test } from '@playwright/test';
 
 import {
     configureWorkerProfile,
@@ -11,6 +11,39 @@ import {
     loginAccount,
     waitForChannelAuth,
 } from './helpers';
+
+async function expectVisibleWithoutScrolling(locator: Locator, label: string): Promise<void> {
+    await expect(locator, `${label} should be visible`).toBeVisible();
+    const metrics = await locator.evaluate((el) => {
+        const rect = el.getBoundingClientRect();
+        let clipTop = 0;
+        let clipBottom = window.innerHeight;
+        let parent = el.parentElement;
+        while (parent) {
+            const style = window.getComputedStyle(parent);
+            if (style.overflowY === 'auto' || style.overflowY === 'scroll' || style.overflowY === 'hidden') {
+                const parentRect = parent.getBoundingClientRect();
+                clipTop = Math.max(clipTop, parentRect.top);
+                clipBottom = Math.min(clipBottom, parentRect.bottom);
+            }
+            parent = parent.parentElement;
+        }
+        return {
+            top: rect.top,
+            bottom: rect.bottom,
+            clipTop,
+            clipBottom,
+        };
+    });
+    expect(
+        metrics.top,
+        `${label} top (${metrics.top}) should be within visible bounds (>= ${metrics.clipTop}) without scrolling`,
+    ).toBeGreaterThanOrEqual(metrics.clipTop - 1);
+    expect(
+        metrics.bottom,
+        `${label} bottom (${metrics.bottom}) should be within visible bounds (<= ${metrics.clipBottom}) without scrolling`,
+    ).toBeLessThanOrEqual(metrics.clipBottom + 1);
+}
 
 test('core Link-Up loop: Scan, multi-Service Poke, negotiated bundled Link-Up, live location, arrival, and mutual Ratings', async ({
     browser,
@@ -185,11 +218,22 @@ test('core Link-Up loop: Scan, multi-Service Poke, negotiated bundled Link-Up, l
         await expect(workerPage).toHaveURL(/\/conversations\/\d+/);
         await workerConvAuth;
 
-        // 4. Sex Enjoyer sees the Poke accepted LIVE on /pokes, opens the Conversation, checks Poke context, and chats LIVE.
+        // 4. Sex Enjoyer sees the Poke accepted LIVE on /pokes, opens the Conversation on the first click (even if window focus reloads pokes mid-click), checks Poke context, and chats LIVE.
+        await expect(
+            enjoyerPage.getByText(`${workerDisplayName} accepted your Poke! Open the Conversation to start chatting.`),
+        ).toBeVisible();
         const openConversationLink = sentPokeItem.getByRole('link', { name: 'Open Conversation' });
         await expect(openConversationLink).toBeVisible();
         const enjoyerConvAuth = waitForChannelAuth(enjoyerPage, 'private-conversations.');
-        await openConversationLink.click();
+        const openConvBox = await openConversationLink.boundingBox();
+        expect(openConvBox).not.toBeNull();
+        await enjoyerPage.mouse.move(openConvBox!.x + openConvBox!.width / 2, openConvBox!.y + openConvBox!.height / 2);
+        await enjoyerPage.mouse.down();
+        await enjoyerPage.evaluate(() => {
+            window.dispatchEvent(new Event('focus'));
+        });
+        await enjoyerPage.waitForTimeout(100);
+        await enjoyerPage.mouse.up();
         await expect(enjoyerPage).toHaveURL(/\/conversations\/\d+/);
         await enjoyerConvAuth;
         await expect(enjoyerPage.getByRole('heading', { name: workerDisplayName })).toBeVisible();
@@ -253,10 +297,60 @@ test('core Link-Up loop: Scan, multi-Service Poke, negotiated bundled Link-Up, l
         await expect(workerLinkUpSection).toContainText('Massage');
         await expect(workerLinkUpSection).toContainText('KES 6,000');
         await expect(workerLinkUpSection).toContainText('KES 5,500');
+        await expectVisibleWithoutScrolling(
+            workerLinkUpSection.getByRole('button', { name: 'Confirm Link-Up' }),
+            'Worker Confirm Link-Up button',
+        );
+        await expectVisibleWithoutScrolling(
+            workerLinkUpSection.getByRole('button', { name: 'Decline' }),
+            'Worker Decline button',
+        );
+        await expectVisibleWithoutScrolling(
+            enjoyerLinkUpSection.getByRole('button', { name: 'Withdraw' }),
+            'Enjoyer Withdraw button',
+        );
         await workerLinkUpSection.getByRole('button', { name: 'Confirm Link-Up' }).click();
 
-        await expect(workerLinkUpSection.getByText(/Link-Up confirmed!/)).toBeVisible();
-        await expect(enjoyerLinkUpSection.getByText(/Link-Up confirmed!/)).toBeVisible();
+        await expect(
+            workerLinkUpSection.getByText('Link-Up confirmed! You are now marked Busy and hidden from Scans.'),
+        ).toBeVisible();
+        await expect(workerLinkUpSection.getByText('The Sex Worker is now marked Busy')).toHaveCount(0);
+        await expect(
+            enjoyerLinkUpSection.getByText(
+                `Link-Up confirmed! ${workerDisplayName} is now marked Busy and hidden from Scans.`,
+            ),
+        ).toBeVisible();
+
+        // Before Sex Enjoyer shares location, Sex Worker must NOT have On My Way available, and Enjoyer's location controls must be visible without scrolling.
+        await expect(workerLinkUpSection.getByRole('button', { name: 'On My Way' })).toHaveCount(0);
+        await expectVisibleWithoutScrolling(
+            workerLinkUpSection.getByRole('button', { name: 'Cancel Link-Up' }),
+            'Worker Cancel Link-Up button before location',
+        );
+        await expectVisibleWithoutScrolling(
+            enjoyerLinkUpSection.getByRole('button', { name: 'Share Live Location' }),
+            'Enjoyer Share Live Location button',
+        );
+        await expectVisibleWithoutScrolling(
+            enjoyerLinkUpSection.getByRole('button', { name: 'Drop Static Meeting-Point Pin' }),
+            'Enjoyer Drop Static Pin button',
+        );
+        await expectVisibleWithoutScrolling(
+            enjoyerLinkUpSection.getByRole('button', { name: 'Set Pin Manually' }),
+            'Enjoyer Set Pin Manually button',
+        );
+        await expectVisibleWithoutScrolling(
+            enjoyerLinkUpSection.getByRole('button', { name: 'Cancel Link-Up' }),
+            'Enjoyer Cancel Link-Up button',
+        );
+
+        // Keep a second Sex Worker tab open on /worker while Busy to verify live Busy -> Offline update on completion.
+        const workerDashboardPage = await workerContext.newPage();
+        const workerDashboardAuth = waitForChannelAuth(workerDashboardPage, 'private-users.');
+        await workerDashboardPage.goto('/worker');
+        await workerDashboardAuth;
+        await expect(workerDashboardPage.getByText('Currently Busy in an active Link-Up')).toBeVisible();
+        await expect(workerDashboardPage.getByRole('link', { name: 'Open Active Link-Up Conversation' })).toBeVisible();
 
         // Verify the Worker Profile Service Bundle calculator still works while the Sex Worker is Busy (Poke CTA unavailable).
         const busyProfilePage = await enjoyerContext.newPage();
@@ -289,43 +383,85 @@ test('core Link-Up loop: Scan, multi-Service Poke, negotiated bundled Link-Up, l
         await expect(mapsLink).toBeVisible();
         await expect(mapsLink).toHaveAttribute('href', /https:\/\/www\.google\.com\/maps\/dir\/\?api=1&destination=/);
 
+        // Once location is shared, Sex Worker's On My Way button and Google Maps link are visible without scrolling.
+        await expectVisibleWithoutScrolling(
+            workerLinkUpSection.getByRole('button', { name: 'On My Way' }),
+            'Worker On My Way button after location shared',
+        );
+        await expectVisibleWithoutScrolling(mapsLink, 'Worker Open in Google Maps link');
+
         // 7. Sex Worker marks En Route -> marks Arrived -> live map/pin disappears immediately and sharing stops!
         await workerPage.getByRole('button', { name: 'On My Way' }).click();
-        await expect(workerPage.getByText('Sex Worker is En Route.')).toBeVisible();
+        await expect(workerPage.getByText('You are En Route.')).toBeVisible();
         await expect(enjoyerPage.getByText('Sex Worker is En Route.')).toBeVisible();
+        await expectVisibleWithoutScrolling(
+            workerLinkUpSection.getByRole('button', { name: 'Mark Arrived' }),
+            'Worker Mark Arrived button',
+        );
+        await expectVisibleWithoutScrolling(
+            enjoyerLinkUpSection.getByRole('button', { name: 'Mark Arrived' }),
+            'Enjoyer Mark Arrived button',
+        );
+        await expectVisibleWithoutScrolling(
+            enjoyerLinkUpSection.getByRole('button', { name: 'Stop Sharing Location' }),
+            'Enjoyer Stop Sharing Location button while En Route',
+        );
 
         await workerPage.getByRole('button', { name: 'Mark Arrived' }).click();
         await expect(navMap).toHaveCount(0);
         await expect(workerPage.locator('.mpoko-live-pin')).toHaveCount(0);
         await expect(enjoyerPage.getByText(/Streaming Live|Sharing Active/)).toHaveCount(0);
         await expect(workerPage.getByText('Arrival recorded.')).toBeVisible();
+        await expectVisibleWithoutScrolling(
+            workerLinkUpSection.getByRole('button', { name: 'Mark Completed' }),
+            'Worker Mark Completed button',
+        );
+        await expectVisibleWithoutScrolling(
+            enjoyerLinkUpSection.getByRole('button', { name: 'Mark Completed' }),
+            'Enjoyer Mark Completed button',
+        );
 
-        // 8. Mark Completed -> Rating prompts render the bundled Services & KES 5,500 -> BOTH submit mutual Ratings.
-        await workerPage.getByRole('button', { name: 'Mark Completed' }).click();
+        // 8. Sex Enjoyer marks Completed -> Worker Dashboard updates LIVE from Busy to Offline, and BOTH submit mutual Ratings whose forms disappear cleanly.
+        await enjoyerPage.getByRole('button', { name: 'Mark Completed' }).click();
         await expect(workerPage.getByText('Link-Up Completed')).toBeVisible();
         await expect(enjoyerPage.getByText('Link-Up Completed')).toBeVisible();
+        await expect(workerLinkUpSection.getByRole('button', { name: 'Propose Another Link-Up' })).toBeVisible();
+        await expect(enjoyerLinkUpSection.getByRole('button', { name: 'Propose Another Link-Up' })).toBeVisible();
+
+        await expect(workerDashboardPage.getByText('Currently Busy in an active Link-Up')).toHaveCount(0);
+        await expect(workerDashboardPage.getByRole('button', { name: 'Go Online' })).toBeVisible();
 
         const workerRatingForm = workerPage.locator('form', { has: workerPage.locator('#rating-comment') });
         await expect(workerRatingForm).toContainText('Short Time');
         await expect(workerRatingForm).toContainText('Massage');
         await expect(workerRatingForm).toContainText('KES 6,000');
         await expect(workerRatingForm).toContainText('KES 5,500');
+        await expectVisibleWithoutScrolling(
+            workerRatingForm.getByRole('button', { name: 'Submit Rating' }),
+            'Worker Submit Rating button',
+        );
 
         await workerRatingForm.getByRole('button', { name: 'Rate 5 out of 5' }).click();
         await workerRatingForm.locator('#rating-comment').fill('Respectful and clear communication.');
         await workerRatingForm.getByRole('button', { name: 'Submit Rating' }).click();
         await expect(workerPage.getByText('Rating submitted (5/5)')).toBeVisible();
+        await expect(workerRatingForm).toHaveCount(0);
 
         const enjoyerRatingForm = enjoyerPage.locator('form', { has: enjoyerPage.locator('#rating-comment') });
         await expect(enjoyerRatingForm).toContainText('Short Time');
         await expect(enjoyerRatingForm).toContainText('Massage');
         await expect(enjoyerRatingForm).toContainText('KES 6,000');
         await expect(enjoyerRatingForm).toContainText('KES 5,500');
+        await expectVisibleWithoutScrolling(
+            enjoyerRatingForm.getByRole('button', { name: 'Submit Rating' }),
+            'Enjoyer Submit Rating button',
+        );
 
         await enjoyerRatingForm.getByRole('button', { name: 'Rate 5 out of 5' }).click();
         await enjoyerRatingForm.locator('#rating-comment').fill('Punctual and great Link-Up experience.');
         await enjoyerRatingForm.getByRole('button', { name: 'Submit Rating' }).click();
         await expect(enjoyerPage.getByText('Rating submitted (5/5)')).toBeVisible();
+        await expect(enjoyerRatingForm).toHaveCount(0);
     } finally {
         await workerContext.close();
         await enjoyerContext.close();

@@ -28,6 +28,7 @@ var (
 	ErrLinkUpNotFound              = errors.New("link_ups: link-up not found")
 	ErrLinkUpForbidden             = errors.New("link_ups: not authorized for this link-up")
 	ErrLinkUpInvalidTransition     = errors.New("link_ups: invalid link-up status transition")
+	ErrLinkUpLocationRequired      = errors.New("link_ups: sex enjoyer must share location before marking en route")
 	ErrLinkUpRateInvalid           = errors.New("link_ups: agreed KES rate must be positive")
 	ErrLinkUpMeetingNoteTooLong    = errors.New("link_ups: arrival note exceeds 500 characters")
 	ErrConversationHasActiveLinkUp = errors.New("link_ups: conversation has an active link-up")
@@ -495,6 +496,11 @@ func MarkLinkUpEnRoute(ctx context.Context, worker *models.User, linkUpID int64)
 		}
 		if linkUp.Status != models.LinkUpConfirmed {
 			return ErrLinkUpInvalidTransition
+		}
+		if !linkUp.LocationSharingActive ||
+			((linkUp.LiveLat == nil || linkUp.LiveLng == nil) &&
+				(linkUp.FallbackPinLat == nil || linkUp.FallbackPinLng == nil)) {
+			return ErrLinkUpLocationRequired
 		}
 
 		now := date.Now(ctx).UTC()

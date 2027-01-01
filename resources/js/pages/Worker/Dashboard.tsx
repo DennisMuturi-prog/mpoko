@@ -8,6 +8,7 @@ import { getEcho, isEchoConnected } from '@/lib/echo';
 import { describeGeolocationError, type GeolocationErrorInfo, useLocationPermission } from '@/lib/geolocation';
 import type {
     IncomingPokeItem,
+    LinkUpUpdatedPayload,
     OnlineReadiness,
     PokeCreatedPayload,
     PokeUpdatedPayload,
@@ -115,6 +116,8 @@ export default function Dashboard({
     const [geoError, setGeoError] = useState<GeoErrorState>(null);
     const [showLocationModal, setShowLocationModal] = useState(false);
     const [lastSeenAt, setLastSeenAt] = useState<string | null>(profile.last_seen_at);
+    const [availabilityState, setAvailabilityState] = useState<WorkerAvailability>(profile.availability);
+    const [activeConvId, setActiveConvId] = useState<number | null>(activeLinkUpConversationId ?? null);
     const [mounted, setMounted] = useState(false);
     const [pendingPokes, setPendingPokes] = useState<IncomingPokeItem[]>(initialPendingPokes);
     const [pendingPokesCount, setPendingPokesCount] = useState<number>(initialPendingPokesCount);
@@ -131,7 +134,9 @@ export default function Dashboard({
 
     useEffect(() => {
         setLastSeenAt(profile.last_seen_at);
-    }, [profile.last_seen_at]);
+        setAvailabilityState(profile.availability);
+        setActiveConvId(activeLinkUpConversationId ?? null);
+    }, [profile, activeLinkUpConversationId]);
 
     useEffect(() => {
         pendingPokesRef.current = initialPendingPokes;
@@ -211,9 +216,34 @@ export default function Dashboard({
             }
         });
 
+        channel.listen('LinkUpUpdated', (payload: LinkUpUpdatedPayload) => {
+            if (payload.worker_id !== userId) {
+                return;
+            }
+
+            router.flushAll();
+            setAvailabilityState(payload.worker_availability);
+            setActiveConvId(payload.worker_availability === 'busy' ? payload.conversation_id : null);
+            if (payload.worker_availability !== 'online') {
+                setLastSeenAt(null);
+            }
+
+            router.reload({
+                only: [
+                    'profile',
+                    'activeLinkUpConversationId',
+                    'readiness',
+                    'pendingPokes',
+                    'pendingPokesCount',
+                    'worker_availability',
+                ],
+            });
+        });
+
         return () => {
             channel.stopListening('PokeCreated');
             channel.stopListening('PokeUpdated');
+            channel.stopListening('LinkUpUpdated');
             echo.leave(channelName);
         };
     }, [userId]);
@@ -224,13 +254,20 @@ export default function Dashboard({
         }
 
         let reloading = false;
-        const reloadPendingPokes = () => {
+        const reloadDashboard = () => {
             if (reloading || document.visibilityState !== 'visible') {
                 return;
             }
             reloading = true;
             router.reload({
-                only: ['pendingPokes', 'pendingPokesCount'],
+                only: [
+                    'profile',
+                    'activeLinkUpConversationId',
+                    'readiness',
+                    'pendingPokes',
+                    'pendingPokesCount',
+                    'worker_availability',
+                ],
                 onFinish: () => {
                     reloading = false;
                 },
@@ -239,21 +276,21 @@ export default function Dashboard({
 
         const handleVisibilityChange = () => {
             if (document.visibilityState === 'visible') {
-                reloadPendingPokes();
+                reloadDashboard();
             }
         };
 
-        window.addEventListener('focus', reloadPendingPokes);
+        window.addEventListener('focus', reloadDashboard);
         document.addEventListener('visibilitychange', handleVisibilityChange);
 
         const interval = window.setInterval(() => {
             if (!isEchoConnected()) {
-                reloadPendingPokes();
+                reloadDashboard();
             }
         }, 4000);
 
         return () => {
-            window.removeEventListener('focus', reloadPendingPokes);
+            window.removeEventListener('focus', reloadDashboard);
             document.removeEventListener('visibilitychange', handleVisibilityChange);
             window.clearInterval(interval);
         };
@@ -434,7 +471,7 @@ export default function Dashboard({
               className: 'border-rose-500/40 bg-rose-500/15 text-rose-200',
           }
         : verificationBadge[profile.verification_status];
-    const availability = availabilityBadge[profile.availability];
+    const availability = availabilityBadge[availabilityState];
     const isVerified = profile.verification_status === 'verified';
     const showVerificationCard = !isVerified || isUnderageLocked;
     const formattedLastSeen = formatLastSeen(lastSeenAt);
@@ -651,7 +688,7 @@ export default function Dashboard({
                                     <li>Return here and tap Retry Location below.</li>
                                 </ol>
                             )}
-                            {profile.availability === 'offline' && readiness.ready && (
+                            {availabilityState === 'offline' && readiness.ready && (
                                 <button
                                     type="button"
                                     onClick={requestLocationAndGoOnline}
@@ -664,7 +701,7 @@ export default function Dashboard({
                         </div>
                     )}
 
-                    {profile.availability === 'busy' && (
+                    {availabilityState === 'busy' && (
                         <div className="space-y-2.5 rounded-xl border border-rose-500/20 bg-rose-500/10 p-3 text-rose-100">
                             <div className="space-y-1">
                                 <p className="font-medium">Currently Busy in an active Link-Up</p>
@@ -673,9 +710,9 @@ export default function Dashboard({
                                     Availability cannot be changed manually while Busy.
                                 </p>
                             </div>
-                            {activeLinkUpConversationId && (
+                            {activeConvId && (
                                 <Link
-                                    href={`/conversations/${activeLinkUpConversationId}`}
+                                    href={`/conversations/${activeConvId}`}
                                     prefetch={['hover', 'click']}
                                     cacheFor={['10s', '30s']}
                                     className="inline-flex w-full items-center justify-center rounded-lg bg-rose-500 px-3 py-2 text-xs font-semibold text-white transition hover:bg-rose-400"
@@ -686,7 +723,7 @@ export default function Dashboard({
                         </div>
                     )}
 
-                    {profile.availability === 'online' && (
+                    {availabilityState === 'online' && (
                         <div className="space-y-3">
                             <div className="space-y-1 rounded-xl border border-emerald-500/20 bg-emerald-500/10 p-3 text-emerald-100">
                                 <p className="font-medium">Visible in nearby Scans (approximate distance only)</p>
@@ -711,7 +748,7 @@ export default function Dashboard({
                         </div>
                     )}
 
-                    {profile.availability === 'offline' && (
+                    {availabilityState === 'offline' && (
                         <div className="space-y-3">
                             {readiness.ready ? (
                                 <>

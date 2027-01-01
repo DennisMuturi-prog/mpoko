@@ -621,7 +621,26 @@ func TestLinkUpFullLifecycleInvalidTransitionsCloseGuardAndCancellationMetrics(t
 		AssertUnprocessable().
 		AssertInvalid("link_up")
 
-	// Sex Worker marks En Route.
+	// Cannot mark En Route until Sex Enjoyer shares live location or drops a static pin.
+	client.ActingAs(&worker).
+		PostJSON(fmt.Sprintf("/link-ups/%d/en-route", linkUp1.ID), nil).
+		AssertUnprocessable().
+		AssertInvalid("link_up")
+
+	// Sex Enjoyer shares live location, then Sex Worker marks En Route.
+	client.ActingAs(&enjoyer).
+		PutJSON(fmt.Sprintf("/link-ups/%d/location", linkUp1.ID), map[string]any{
+			"lat": -1.2855,
+			"lng": 36.8172,
+		}).
+		AssertOK()
+	client.ActingAs(&enjoyer).
+		PutJSON(fmt.Sprintf("/link-ups/%d/fallback-pin", linkUp1.ID), map[string]any{
+			"lat": -1.2855,
+			"lng": 36.8172,
+		}).
+		AssertOK()
+
 	client.ActingAs(&worker).
 		Post(fmt.Sprintf("/link-ups/%d/en-route", linkUp1.ID), nil).
 		AssertRedirect(fmt.Sprintf("/conversations/%d", conv1.ID))
@@ -638,21 +657,6 @@ func TestLinkUpFullLifecycleInvalidTransitionsCloseGuardAndCancellationMetrics(t
 			e.ServiceBundle.ListedTotalKES == 5000 &&
 			e.AgreedRateKES == 5000
 	})
-
-	// Simulate active ephemeral location fields before arrival to prove arrival wipes them.
-	lat, lng := -1.2855, 36.8172
-	locNow := date.Now(client.Context()).UTC()
-	if err := model.Update(client.Context(), &linkUp1, db.Values{
-		"location_sharing_active":     true,
-		"location_sharing_started_at": &locNow,
-		"live_lat":                    &lat,
-		"live_lng":                    &lng,
-		"live_updated_at":             &locNow,
-		"fallback_pin_lat":            &lat,
-		"fallback_pin_lng":            &lng,
-	}); err != nil {
-		t.Fatalf("seed ephemeral location fields: %v", err)
-	}
 
 	// Sex Enjoyer marks Arrived -> clears all ephemeral location fields!
 	client.ActingAs(&enjoyer).
@@ -768,6 +772,26 @@ func TestLinkUpFullLifecycleInvalidTransitionsCloseGuardAndCancellationMetrics(t
 	client.ActingAs(&enjoyer).
 		Post(fmt.Sprintf("/link-ups/%d/confirmation", linkUp3.ID), nil).
 		AssertRedirect(fmt.Sprintf("/conversations/%d", conv1.ID))
+	// Dropping a static meeting-point pin also unlocks En Route; stopping location locks it again.
+	client.ActingAs(&enjoyer).
+		PutJSON(fmt.Sprintf("/link-ups/%d/fallback-pin", linkUp3.ID), map[string]any{
+			"lat": -1.2855,
+			"lng": 36.8172,
+		}).
+		AssertOK()
+	client.ActingAs(&enjoyer).
+		DeleteJSON(fmt.Sprintf("/link-ups/%d/location", linkUp3.ID)).
+		AssertOK()
+	client.ActingAs(&worker).
+		PostJSON(fmt.Sprintf("/link-ups/%d/en-route", linkUp3.ID), nil).
+		AssertUnprocessable().
+		AssertInvalid("link_up")
+	client.ActingAs(&enjoyer).
+		PutJSON(fmt.Sprintf("/link-ups/%d/fallback-pin", linkUp3.ID), map[string]any{
+			"lat": -1.2855,
+			"lng": 36.8172,
+		}).
+		AssertOK()
 	client.ActingAs(&worker).
 		Post(fmt.Sprintf("/link-ups/%d/en-route", linkUp3.ID), nil).
 		AssertRedirect(fmt.Sprintf("/conversations/%d", conv1.ID))
@@ -799,17 +823,15 @@ func TestLinkUpFullLifecycleInvalidTransitionsCloseGuardAndCancellationMetrics(t
 	client.ActingAs(&enjoyer).
 		Post(fmt.Sprintf("/link-ups/%d/confirmation", linkUp4.ID), nil).
 		AssertRedirect(fmt.Sprintf("/conversations/%d", conv1.ID))
+	client.ActingAs(&enjoyer).
+		PutJSON(fmt.Sprintf("/link-ups/%d/location", linkUp4.ID), map[string]any{
+			"lat": -1.2855,
+			"lng": 36.8172,
+		}).
+		AssertOK()
 	client.ActingAs(&worker).
 		Post(fmt.Sprintf("/link-ups/%d/en-route", linkUp4.ID), nil).
 		AssertRedirect(fmt.Sprintf("/conversations/%d", conv1.ID))
-
-	if err := model.Update(client.Context(), &linkUp4, db.Values{
-		"location_sharing_active": true,
-		"live_lat":                &lat,
-		"live_lng":                &lng,
-	}); err != nil {
-		t.Fatalf("seed location on linkUp4: %v", err)
-	}
 
 	client.ActingAs(&enjoyer).
 		Post(fmt.Sprintf("/link-ups/%d/cancellation", linkUp4.ID), nil).
@@ -1388,4 +1410,110 @@ func TestLinkUpMidConversationServiceChangesAndHistoricalReadability(t *testing.
 		}).
 		AssertUnprocessable().
 		AssertInvalid("service_ids")
+}
+
+func TestEnjoyerCompletingLinkUpReleasesWorkerFromBusyAndUpdatesDashboard(t *testing.T) {
+	client, broadcasts := newReverbTestClient(t)
+	now := date.Now(client.Context()).UTC()
+
+	worker, profile := createSexWorkerFixture(t, client, workerFixtureOptions{
+		displayName: "Wanjiku",
+		verified:    true,
+		withCover:   true,
+		rates:       map[string]int{"short-time": 4000},
+	})
+	setWorkerOnlineDirect(t, client, &profile, -1.2921, 36.8219, now)
+
+	enjoyer := client.Create(factories.User.State(factories.SexEnjoyer), func(u *models.User) {
+		u.DisplayName = "Brian"
+	})
+
+	shortTime, err := factories.FindServiceBySlug(client.Context(), "short-time")
+	if err != nil {
+		t.Fatalf("find short-time service: %v", err)
+	}
+
+	conv := openConversationFixture(t, client, worker, enjoyer, &shortTime.ID)
+
+	client.ActingAs(&enjoyer).
+		Post(fmt.Sprintf("/conversations/%d/link-ups", conv.ID), url.Values{
+			"service_ids[]":   {fmt.Sprint(shortTime.ID)},
+			"agreed_rate_kes": {"4000"},
+		}).
+		AssertRedirect(fmt.Sprintf("/conversations/%d", conv.ID))
+
+	linkUp, err := model.Query[models.LinkUp]().
+		WhereEq("conversation_id", conv.ID).
+		OrderByDesc("id").
+		First(client.Context())
+	if err != nil {
+		t.Fatalf("load link-up: %v", err)
+	}
+
+	client.ActingAs(&worker).
+		Post(fmt.Sprintf("/link-ups/%d/confirmation", linkUp.ID), nil).
+		AssertRedirect(fmt.Sprintf("/conversations/%d", conv.ID))
+
+	client.Refresh(&profile)
+	if profile.Availability != models.AvailabilityBusy {
+		t.Fatalf("availability after confirmation = %q, want busy", profile.Availability)
+	}
+
+	client.ActingAs(&enjoyer).
+		PutJSON(fmt.Sprintf("/link-ups/%d/location", linkUp.ID), map[string]any{
+			"lat": -1.2855,
+			"lng": 36.8172,
+		}).
+		AssertOK()
+
+	client.ActingAs(&worker).
+		Post(fmt.Sprintf("/link-ups/%d/en-route", linkUp.ID), nil).
+		AssertRedirect(fmt.Sprintf("/conversations/%d", conv.ID))
+
+	client.ActingAs(&worker).
+		Post(fmt.Sprintf("/link-ups/%d/arrival", linkUp.ID), nil).
+		AssertRedirect(fmt.Sprintf("/conversations/%d", conv.ID))
+
+	// Sex Enjoyer marks the Link-Up Completed.
+	client.ActingAs(&enjoyer).
+		Post(fmt.Sprintf("/link-ups/%d/completion", linkUp.ID), nil).
+		AssertRedirect(fmt.Sprintf("/conversations/%d", conv.ID))
+
+	client.Refresh(&linkUp)
+	client.Refresh(&profile)
+	if linkUp.Status != models.LinkUpCompleted || linkUp.CompletedAt == nil {
+		t.Fatalf("link-up status = %q completed_at = %v, want completed", linkUp.Status, linkUp.CompletedAt)
+	}
+	if profile.Availability != models.AvailabilityOffline {
+		t.Fatalf("availability after enjoyer completion = %q, want offline", profile.Availability)
+	}
+
+	broadcasts.AssertBroadcasted(func(e events.LinkUpUpdated, b broadcasttest.Broadcast) bool {
+		return !b.Queued &&
+			e.ID == linkUp.ID &&
+			e.Status == models.LinkUpCompleted &&
+			e.WorkerAvailability == models.AvailabilityOffline &&
+			slices.Contains(b.Channels, broadcast.Private(fmt.Sprintf("users.%d", worker.ID))) &&
+			slices.Contains(b.Channels, broadcast.Private(fmt.Sprintf("conversations.%d", conv.ID)))
+	})
+
+	client.ActingAs(&worker).
+		Get("/worker").
+		AssertOK().
+		AssertInertia("Worker/Dashboard").
+		AssertProp("profile.availability", "offline").
+		AssertProp("activeLinkUpConversationId", nil)
+
+	client.ActingAs(&worker).
+		PutJSON("/worker/availability", map[string]any{
+			"availability": "online",
+			"lat":          -1.2921,
+			"lng":          36.8219,
+		}).
+		AssertRedirectToRoute("worker.dashboard")
+
+	client.Refresh(&profile)
+	if profile.Availability != models.AvailabilityOnline {
+		t.Fatalf("availability after re-going online = %q, want online", profile.Availability)
+	}
 }

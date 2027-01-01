@@ -99,6 +99,7 @@ export interface ScanResultCard {
     services: ScanServiceSummary[];
     rating_average: number | null;
     rating_count: number;
+    poke_eligibility: PokeEligibility;
 }
 
 export interface ScanFilters {

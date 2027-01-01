@@ -76,11 +76,7 @@ func TestBlockCascadeCancelsActiveLinkUpPurgesLocationReleasesWorkerBlocksConver
 
 	worker, enjoyer, conv, linkUp := createConfirmedLinkUpFixture(t, client, "Amani", "Juma")
 
-	// Transition Link-Up to En Route and start live location sharing + fallback pin.
-	client.ActingAs(&worker).
-		Post(fmt.Sprintf("/link-ups/%d/en-route", linkUp.ID), nil).
-		AssertRedirect(fmt.Sprintf("/conversations/%d", conv.ID))
-
+	// Start live location sharing + fallback pin, then transition Link-Up to En Route.
 	client.ActingAs(&enjoyer).
 		PutJSON(fmt.Sprintf("/link-ups/%d/location", linkUp.ID), map[string]any{
 			"lat": -1.281234,
@@ -94,6 +90,10 @@ func TestBlockCascadeCancelsActiveLinkUpPurgesLocationReleasesWorkerBlocksConver
 			"lng": 36.825678,
 		}).
 		AssertOK()
+
+	client.ActingAs(&worker).
+		Post(fmt.Sprintf("/link-ups/%d/en-route", linkUp.ID), nil).
+		AssertRedirect(fmt.Sprintf("/conversations/%d", conv.ID))
 
 	// Create an additional pending Poke between the same pair to verify it expires on Block.
 	now := date.Now(client.Context()).UTC()
@@ -593,16 +593,16 @@ func TestReportsValidationPersistenceAndAlsoBlockCascade(t *testing.T) {
 		t.Fatalf("expected conversation to stay open when also_block=false, got %q", conv.Status)
 	}
 
-	// Start En Route + live location sharing, then submit Report WITH also_block=true.
-	client.ActingAs(&worker).
-		Post(fmt.Sprintf("/link-ups/%d/en-route", linkUp.ID), nil).
-		AssertRedirect(fmt.Sprintf("/conversations/%d", conv.ID))
+	// Start live location sharing + En Route, then submit Report WITH also_block=true.
 	client.ActingAs(&enjoyer).
 		PutJSON(fmt.Sprintf("/link-ups/%d/location", linkUp.ID), map[string]any{
 			"lat": -1.275555,
 			"lng": 36.815555,
 		}).
 		AssertOK()
+	client.ActingAs(&worker).
+		Post(fmt.Sprintf("/link-ups/%d/en-route", linkUp.ID), nil).
+		AssertRedirect(fmt.Sprintf("/conversations/%d", conv.ID))
 
 	now := date.Now(client.Context()).UTC()
 	pendingPoke := client.Create(factories.Poke.For(enjoyer, "enjoyer").For(worker, "worker"), func(p *models.Poke) {

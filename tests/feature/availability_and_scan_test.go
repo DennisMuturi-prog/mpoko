@@ -1341,3 +1341,80 @@ func TestScanDefaultCapReturnsTopFiftyWithTotalCount(t *testing.T) {
 		}
 	}
 }
+
+func TestScanResultsIncludePokeEligibilityStates(t *testing.T) {
+	client := tests.New(t)
+	now := date.Now(client.Context()).UTC()
+
+	enjoyer := client.Create(factories.User.State(factories.SexEnjoyer))
+	originLat, originLng := -1.2921, 36.8219
+
+	readyWorker, readyProfile := createSexWorkerFixture(t, client, workerFixtureOptions{
+		displayName: "Ready Worker",
+		verified:    true,
+		withCover:   true,
+		rates:       map[string]int{"short-time": 3000},
+	})
+	setWorkerOnlineDirect(t, client, &readyProfile, -1.2915, originLng, now)
+
+	pendingWorker, pendingProfile := createSexWorkerFixture(t, client, workerFixtureOptions{
+		displayName: "Pending Worker",
+		verified:    true,
+		withCover:   true,
+		rates:       map[string]int{"short-time": 3000},
+	})
+	setWorkerOnlineDirect(t, client, &pendingProfile, -1.2910, originLng, now)
+	pendingPoke := client.Create(
+		factories.Poke.For(enjoyer, "enjoyer").For(pendingWorker, "worker"),
+	)
+
+	chatWorker, chatProfile := createSexWorkerFixture(t, client, workerFixtureOptions{
+		displayName: "Chat Worker",
+		verified:    true,
+		withCover:   true,
+		rates:       map[string]int{"short-time": 3000},
+	})
+	setWorkerOnlineDirect(t, client, &chatProfile, -1.2905, originLng, now)
+	acceptedPoke := client.Create(
+		factories.Poke.For(enjoyer, "enjoyer").For(chatWorker, "worker").State(factories.AcceptedPoke),
+	)
+	openConv := client.Create(
+		factories.Conversation.For(acceptedPoke).For(chatWorker, "worker").For(enjoyer, "enjoyer"),
+	)
+
+	cooldownWorker, cooldownProfile := createSexWorkerFixture(t, client, workerFixtureOptions{
+		displayName: "Cooldown Worker",
+		verified:    true,
+		withCover:   true,
+		rates:       map[string]int{"short-time": 3000},
+	})
+	setWorkerOnlineDirect(t, client, &cooldownProfile, -1.2900, originLng, now)
+	client.Create(
+		factories.Poke.For(enjoyer, "enjoyer").For(cooldownWorker, "worker").State(factories.DeclinedPoke),
+	)
+
+	res := client.ActingAs(&enjoyer).
+		Get(fmt.Sprintf("/scan?lat=%f&lng=%f&radius_km=10", originLat, originLng)).
+		AssertOK().
+		AssertInertia("Enjoyer/Scan").
+		AssertPropCount("results", 4)
+
+	results := res.Prop[[]actions.ScanResultCard]("results")
+	byWorker := make(map[int64]actions.ScanResultCard, len(results))
+	for _, card := range results {
+		byWorker[card.WorkerID] = card
+	}
+
+	if got := byWorker[readyWorker.ID].PokeEligibility; !got.CanPoke || got.Code != "ready" {
+		t.Fatalf("readyWorker poke_eligibility = %+v, want can_poke=true code=ready", got)
+	}
+	if got := byWorker[pendingWorker.ID].PokeEligibility; got.CanPoke || got.Code != "pending_poke" || got.PendingPokeID == nil || *got.PendingPokeID != pendingPoke.ID {
+		t.Fatalf("pendingWorker poke_eligibility = %+v, want pending_poke id=%d", got, pendingPoke.ID)
+	}
+	if got := byWorker[chatWorker.ID].PokeEligibility; got.CanPoke || got.Code != "open_conversation" || got.ExistingConversationID == nil || *got.ExistingConversationID != openConv.ID {
+		t.Fatalf("chatWorker poke_eligibility = %+v, want open_conversation id=%d", got, openConv.ID)
+	}
+	if got := byWorker[cooldownWorker.ID].PokeEligibility; got.CanPoke || got.Code != "decline_cooldown" || got.CooldownEndsAt == nil {
+		t.Fatalf("cooldownWorker poke_eligibility = %+v, want decline_cooldown with cooldown_ends_at", got)
+	}
+}

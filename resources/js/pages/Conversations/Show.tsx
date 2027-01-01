@@ -326,7 +326,6 @@ function mergeLinkUpUpdate(
 export default function ConversationsShow({
     conversation: initialConversation,
     messages: initialMessages,
-    unratedCompletedLinkUp: initialUnratedCompletedLinkUp,
     activeLinkUpLocation: initialActiveLinkUpLocation,
     linkUps: initialLinkUps,
     services,
@@ -339,7 +338,6 @@ export default function ConversationsShow({
     const [conversation, setConversation] = useState<ConversationDetail>(initialConversation);
     const [messages, setMessages] = useState<MessageItem[]>(initialMessages);
     const [linkUps, setLinkUps] = useState<LinkUpItem[]>(initialLinkUps);
-    const [unratedCompleted, setUnratedCompleted] = useState<LinkUpItem | null>(initialUnratedCompletedLinkUp ?? null);
     const [activeLocation, setActiveLocation] = useState<LinkUpLocationSnapshot | null>(
         initialActiveLinkUpLocation ?? null,
     );
@@ -466,10 +464,6 @@ export default function ConversationsShow({
     }, [services, selectedServiceIds, rateManuallyEdited, setProposeData]);
 
     useEffect(() => {
-        setUnratedCompleted(initialUnratedCompletedLinkUp ?? null);
-    }, [initialUnratedCompletedLinkUp]);
-
-    useEffect(() => {
         setActiveLocation(initialActiveLinkUpLocation ?? null);
     }, [initialActiveLinkUpLocation]);
 
@@ -490,7 +484,7 @@ export default function ConversationsShow({
 
     useEffect(() => {
         setGraceClosesAt(initialGraceClosesAt ?? initialConversation.grace_closes_at);
-    }, [initialGraceClosesAt, initialConversation.grace_closes_at]);
+    }, [initialGraceClosesAt, initialConversation]);
 
     useEffect(() => {
         const behavior: ScrollBehavior = hasMountedMessagesRef.current ? 'smooth' : 'auto';
@@ -527,6 +521,7 @@ export default function ConversationsShow({
         });
 
         channel.listen('ConversationClosed', (payload: ConversationClosedPayload) => {
+            router.flushAll();
             setConversation((current) =>
                 current.id === payload.conversation_id
                     ? {
@@ -548,7 +543,6 @@ export default function ConversationsShow({
                 setLastLocationSentAt(null);
                 setShowManualPinForm(false);
                 setGraceClosesAt(null);
-                setUnratedCompleted(null);
                 updateLinkUps((current) =>
                     current.map((entry) => ({
                         ...entry,
@@ -567,20 +561,12 @@ export default function ConversationsShow({
                 return;
             }
 
+            router.flushAll();
+
             const merged = mergeLinkUpUpdate(linkUpsRef.current, payload, conversationStatusRef.current === 'blocked');
             linkUpsRef.current = merged.linkUps;
             setLinkUps(merged.linkUps);
             setLinkUpCollapsed(false);
-
-            if (merged.updatedItem.status === 'completed') {
-                setUnratedCompleted((current) => {
-                    if (merged.updatedItem.can_rate) {
-                        return merged.updatedItem;
-                    }
-
-                    return current && current.id === merged.updatedItem.id ? null : current;
-                });
-            }
 
             const nextGrace = payload.conversation_grace_closes_at;
             setGraceClosesAt(nextGrace);
@@ -616,6 +602,7 @@ export default function ConversationsShow({
             setLastLocationSentAt(null);
             setShowManualPinForm(false);
             if (payload.reason === 'blocked') {
+                router.flushAll();
                 conversationStatusRef.current = 'blocked';
             }
             updateLinkUps((current) =>
@@ -636,7 +623,6 @@ export default function ConversationsShow({
 
             if (payload.reason === 'blocked') {
                 setGraceClosesAt(null);
-                setUnratedCompleted(null);
                 setConfirmingClose(false);
                 setShowProposeForm(false);
                 setConversation((current) => ({
@@ -759,8 +745,8 @@ export default function ConversationsShow({
             );
 
             if (payload.reason === 'blocked') {
+                router.flushAll();
                 setGraceClosesAt(null);
-                setUnratedCompleted(null);
                 setConversation((current) => ({
                     ...current,
                     status: 'blocked',
@@ -1284,15 +1270,29 @@ export default function ConversationsShow({
         activeLocation.active &&
         ((activeLocation.live_lat !== null && activeLocation.live_lng !== null) ||
             (activeLocation.fallback_pin_lat !== null && activeLocation.fallback_pin_lng !== null));
-    const ratingTarget =
-        !isBlocked && linkUp !== null && linkUp.status === 'completed' && linkUp.my_rating === null && linkUp.can_rate
-            ? linkUp
-            : !isBlocked &&
-                unratedCompleted !== null &&
-                unratedCompleted.can_rate &&
-                unratedCompleted.my_rating === null
-              ? unratedCompleted
-              : null;
+    const hasEnjoyerLocation = Boolean(linkUp?.location_sharing_active) || hasWorkerCoordinates;
+    const linkUpActionKey = linkUp
+        ? `${linkUp.id}:${linkUp.status}:${linkUp.location_sharing_active ? 'loc' : 'noloc'}`
+        : 'none';
+    const prevLinkUpActionKeyRef = useRef<string>(linkUpActionKey);
+
+    useEffect(() => {
+        if (prevLinkUpActionKeyRef.current !== linkUpActionKey) {
+            prevLinkUpActionKeyRef.current = linkUpActionKey;
+            setLinkUpCollapsed(false);
+        }
+    }, [linkUpActionKey]);
+    const ratingTarget = useMemo(() => {
+        if (isBlocked) {
+            return null;
+        }
+        if (linkUp !== null && linkUp.status === 'completed' && linkUp.my_rating === null && linkUp.can_rate) {
+            return linkUp;
+        }
+        return (
+            linkUps.find((entry) => entry.status === 'completed' && entry.my_rating === null && entry.can_rate) ?? null
+        );
+    }, [isBlocked, linkUp, linkUps]);
 
     const previousLinkUps = linkUps.filter((item) => item.id !== linkUp?.id);
     const parsedAgreedRate = Number(proposeForm.data.agreed_rate_kes);
@@ -1309,7 +1309,7 @@ export default function ConversationsShow({
     const renderRatingPrompt = (target: LinkUpItem, heading: string) => (
         <form
             onSubmit={(event) => handleSubmitRating(event, target.id)}
-            className="space-y-3 rounded-xl border border-amber-500/30 bg-zinc-900/90 p-3.5"
+            className="space-y-2.5 rounded-xl border border-amber-500/30 bg-zinc-900/90 p-3"
         >
             <div>
                 <h3 className="text-xs font-semibold tracking-wide text-amber-200 uppercase">{heading}</h3>
@@ -1318,24 +1318,21 @@ export default function ConversationsShow({
                 </p>
             </div>
 
-            <div className="space-y-2 rounded-lg border border-zinc-800/80 bg-zinc-950/70 p-2.5">
-                <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="font-medium text-zinc-400">Agreed Rate</span>
-                    <span className="font-semibold text-rose-300">{formatKes(target.agreed_rate_kes)}</span>
-                </div>
-                <ServiceBundleDisplay bundle={target.service_bundle} className="border-zinc-800/60 bg-zinc-900/60" />
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-lg border border-zinc-800/80 bg-zinc-950/70 px-2.5 py-2 text-xs">
+                <ServiceBundleDisplay bundle={target.service_bundle} variant="compact" className="text-zinc-200" />
+                <span className="shrink-0 font-semibold text-rose-300">Agreed {formatKes(target.agreed_rate_kes)}</span>
             </div>
 
             {(ratingFormErrors.rating || pageErrors.rating) && (
                 <div
                     role="alert"
-                    className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-200"
+                    className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2 text-xs text-rose-200"
                 >
                     {ratingFormErrors.rating ?? pageErrors.rating}
                 </div>
             )}
 
-            <div className="space-y-1.5">
+            <div className="space-y-1">
                 <div className="flex items-center gap-2" role="group" aria-label="Select Rating">
                     {[1, 2, 3, 4, 5].map((value) => {
                         const selected = ratingForm.data.score >= value;
@@ -1375,7 +1372,7 @@ export default function ConversationsShow({
                     value={ratingForm.data.comment}
                     onChange={(e) => ratingForm.setData('comment', e.target.value)}
                     placeholder="Share a brief note about your Link-Up experience..."
-                    className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400 focus:outline-none"
+                    className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400 focus:outline-none"
                 />
                 {ratingFormErrors.comment && <p className="text-xs text-rose-300">{ratingFormErrors.comment}</p>}
             </div>
@@ -1585,7 +1582,9 @@ export default function ConversationsShow({
                                     ? 'Hide Form'
                                     : linkUp?.status === 'proposed'
                                       ? 'Counter-Propose'
-                                      : 'Propose a Link-Up'}
+                                      : linkUps.length > 0
+                                        ? 'Propose Another Link-Up'
+                                        : 'Propose a Link-Up'}
                             </button>
                         )}
                         {hasLinkUpDrawerContent && !showProposeForm && (
@@ -1612,416 +1611,7 @@ export default function ConversationsShow({
                 </div>
 
                 {showLinkUpDrawerBody && (
-                    <div className="max-h-[48dvh] space-y-3 overflow-y-auto border-t border-zinc-800/70 px-3.5 py-3">
-                        {linkUp && (
-                            <div className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-950/85 p-3.5">
-                                <div className="flex flex-wrap items-start justify-between gap-2">
-                                    <div>
-                                        <p className="text-[11px] font-medium tracking-wide text-zinc-400 uppercase">
-                                            Agreed Rate
-                                        </p>
-                                        <p className="text-base font-semibold text-rose-300">
-                                            {formatKes(linkUp.agreed_rate_kes)}
-                                        </p>
-                                    </div>
-                                    <span
-                                        className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${linkUpStatusBadge[linkUp.status].className}`}
-                                    >
-                                        {linkUpStatusBadge[linkUp.status].label}
-                                    </span>
-                                </div>
-
-                                <ServiceBundleDisplay
-                                    bundle={linkUp.service_bundle}
-                                    className="border-zinc-800/80 bg-zinc-900/60"
-                                />
-
-                                <p className="text-[11px] text-zinc-400">
-                                    Proposed by {isProposer ? 'You' : conversation.counterpart.display_name} · Settled
-                                    off-platform
-                                </p>
-
-                                {linkUp.meeting_note.trim() !== '' && (
-                                    <div className="rounded-lg border border-zinc-800/80 bg-zinc-900/60 p-2.5 text-xs text-zinc-300">
-                                        <p className="text-[10px] font-medium tracking-wide text-zinc-500 uppercase">
-                                            Arrival Note
-                                        </p>
-                                        <p className="mt-1 leading-5 whitespace-pre-wrap">{linkUp.meeting_note}</p>
-                                    </div>
-                                )}
-
-                                {linkUp.status === 'proposed' && isOpen && (
-                                    <div className="flex flex-wrap items-center gap-2 pt-1">
-                                        {!isProposer ? (
-                                            <>
-                                                <button
-                                                    type="button"
-                                                    disabled={linkUpActionBusy !== null}
-                                                    onClick={() =>
-                                                        runLinkUpAction(
-                                                            'confirm',
-                                                            'post',
-                                                            `/link-ups/${linkUp.id}/confirmation`,
-                                                        )
-                                                    }
-                                                    className="rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:opacity-50"
-                                                >
-                                                    {linkUpActionBusy === 'confirm'
-                                                        ? 'Confirming...'
-                                                        : 'Confirm Link-Up'}
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    disabled={linkUpActionBusy !== null}
-                                                    onClick={() =>
-                                                        runLinkUpAction(
-                                                            'decline',
-                                                            'post',
-                                                            `/link-ups/${linkUp.id}/decline`,
-                                                        )
-                                                    }
-                                                    className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3.5 py-2 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/20 disabled:opacity-50"
-                                                >
-                                                    {linkUpActionBusy === 'decline' ? 'Declining...' : 'Decline'}
-                                                </button>
-                                            </>
-                                        ) : (
-                                            <button
-                                                type="button"
-                                                disabled={linkUpActionBusy !== null}
-                                                onClick={() =>
-                                                    runLinkUpAction('withdraw', 'delete', `/link-ups/${linkUp.id}`)
-                                                }
-                                                className="rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-2 text-xs font-semibold text-zinc-200 transition hover:border-zinc-600 hover:text-white disabled:opacity-50"
-                                            >
-                                                {linkUpActionBusy === 'withdraw' ? 'Withdrawing...' : 'Withdraw'}
-                                            </button>
-                                        )}
-                                    </div>
-                                )}
-
-                                {linkUp.status === 'confirmed' && isOpen && (
-                                    <div className="space-y-2 pt-1">
-                                        <p className="text-xs text-emerald-200/90">
-                                            Link-Up confirmed! The Sex Worker is now marked Busy and hidden from Scans.
-                                        </p>
-                                        <div className="flex flex-wrap items-center gap-2">
-                                            {isCurrentUserWorker && (
-                                                <button
-                                                    type="button"
-                                                    disabled={linkUpActionBusy !== null}
-                                                    onClick={() =>
-                                                        runLinkUpAction(
-                                                            'enroute',
-                                                            'post',
-                                                            `/link-ups/${linkUp.id}/en-route`,
-                                                        )
-                                                    }
-                                                    className="rounded-lg bg-sky-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-sky-400 disabled:opacity-50"
-                                                >
-                                                    {linkUpActionBusy === 'enroute' ? 'Updating...' : 'On My Way'}
-                                                </button>
-                                            )}
-                                            <button
-                                                type="button"
-                                                disabled={linkUpActionBusy !== null}
-                                                onClick={() =>
-                                                    runLinkUpAction(
-                                                        'cancel',
-                                                        'post',
-                                                        `/link-ups/${linkUp.id}/cancellation`,
-                                                    )
-                                                }
-                                                className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3.5 py-2 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/20 disabled:opacity-50"
-                                            >
-                                                {linkUpActionBusy === 'cancel' ? 'Cancelling...' : 'Cancel Link-Up'}
-                                            </button>
-                                        </div>
-                                    </div>
-                                )}
-
-                                {linkUp.status === 'en_route' && isOpen && (
-                                    <div className="space-y-2 pt-1">
-                                        <p className="text-xs text-sky-200/90">
-                                            Sex Worker is En Route. Mark Arrived once you meet.
-                                        </p>
-                                        <div className="flex flex-wrap items-center gap-2">
-                                            <button
-                                                type="button"
-                                                disabled={linkUpActionBusy !== null}
-                                                onClick={() =>
-                                                    runLinkUpAction('arrive', 'post', `/link-ups/${linkUp.id}/arrival`)
-                                                }
-                                                className="rounded-lg bg-indigo-500 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-indigo-400 disabled:opacity-50"
-                                            >
-                                                {linkUpActionBusy === 'arrive' ? 'Updating...' : 'Mark Arrived'}
-                                            </button>
-                                            <button
-                                                type="button"
-                                                disabled={linkUpActionBusy !== null}
-                                                onClick={() =>
-                                                    runLinkUpAction(
-                                                        'cancel',
-                                                        'post',
-                                                        `/link-ups/${linkUp.id}/cancellation`,
-                                                    )
-                                                }
-                                                className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3.5 py-2 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/20 disabled:opacity-50"
-                                            >
-                                                {linkUpActionBusy === 'cancel' ? 'Cancelling...' : 'Cancel Link-Up'}
-                                            </button>
-                                        </div>
-                                    </div>
-                                )}
-
-                                {canShareOrViewLocation && !isCurrentUserWorker && (
-                                    <div className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-900/70 p-3">
-                                        <div className="flex flex-wrap items-center justify-between gap-2">
-                                            <div>
-                                                <p className="text-xs font-semibold text-white">
-                                                    Live Outcall Location
-                                                </p>
-                                                <p className="text-[11px] text-zinc-400">
-                                                    Shared strictly one-way with your Sex Worker until arrival,
-                                                    cancellation, Block, or 2 hours.
-                                                </p>
-                                            </div>
-                                            {linkUp.location_sharing_active && (
-                                                <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-200">
-                                                    {isWatchingLive ? 'Streaming Live' : 'Sharing Active'}
-                                                </span>
-                                            )}
-                                        </div>
-
-                                        {lastLocationSentAt && linkUp.location_sharing_active && (
-                                            <p className="text-[11px] text-zinc-400">
-                                                Last sent at {formatTime(lastLocationSentAt)}
-                                            </p>
-                                        )}
-
-                                        {locationError && (
-                                            <div
-                                                role="alert"
-                                                className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-200"
-                                            >
-                                                {locationError.message}
-                                            </div>
-                                        )}
-
-                                        <div className="flex flex-wrap items-center gap-2">
-                                            <button
-                                                type="button"
-                                                disabled={locationBusy !== null}
-                                                onClick={() => void handleShareLiveLocation()}
-                                                className="rounded-lg bg-emerald-500 px-3 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:opacity-50"
-                                            >
-                                                {locationBusy === 'live'
-                                                    ? 'Acquiring GPS...'
-                                                    : isWatchingLive
-                                                      ? 'Refresh Live Location'
-                                                      : 'Share Live Location'}
-                                            </button>
-
-                                            <button
-                                                type="button"
-                                                disabled={locationBusy !== null}
-                                                onClick={() => void handleDropFallbackPinFromGPS()}
-                                                className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/20 disabled:opacity-50"
-                                            >
-                                                {locationBusy === 'pin'
-                                                    ? 'Dropping Pin...'
-                                                    : 'Drop Static Meeting-Point Pin'}
-                                            </button>
-
-                                            <button
-                                                type="button"
-                                                onClick={() => setShowManualPinForm((open) => !open)}
-                                                className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs font-medium text-zinc-300 transition hover:border-zinc-600 hover:text-white"
-                                            >
-                                                {showManualPinForm ? 'Hide Manual Pin' : 'Set Pin Manually'}
-                                            </button>
-
-                                            {(linkUp.location_sharing_active || isWatchingLive) && (
-                                                <button
-                                                    type="button"
-                                                    disabled={locationBusy !== null}
-                                                    onClick={() => void handleStopLocationSharing()}
-                                                    className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/20 disabled:opacity-50"
-                                                >
-                                                    {locationBusy === 'stop' ? 'Stopping...' : 'Stop Sharing Location'}
-                                                </button>
-                                            )}
-                                        </div>
-
-                                        {showManualPinForm && (
-                                            <form
-                                                onSubmit={(e) => void handleManualFallbackPinSubmit(e)}
-                                                className="grid grid-cols-1 gap-2 rounded-lg border border-zinc-800 bg-zinc-950/90 p-3 sm:grid-cols-2"
-                                            >
-                                                <div className="space-y-1">
-                                                    <label
-                                                        htmlFor="fallback-pin-lat"
-                                                        className="text-[11px] font-medium text-zinc-300"
-                                                    >
-                                                        Latitude
-                                                    </label>
-                                                    <input
-                                                        id="fallback-pin-lat"
-                                                        type="number"
-                                                        step="any"
-                                                        min={-90}
-                                                        max={90}
-                                                        value={manualPinLat}
-                                                        onChange={(e) => setManualPinLat(e.target.value)}
-                                                        placeholder="-1.2921"
-                                                        className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-amber-500 focus:outline-none"
-                                                        required
-                                                    />
-                                                </div>
-                                                <div className="space-y-1">
-                                                    <label
-                                                        htmlFor="fallback-pin-lng"
-                                                        className="text-[11px] font-medium text-zinc-300"
-                                                    >
-                                                        Longitude
-                                                    </label>
-                                                    <input
-                                                        id="fallback-pin-lng"
-                                                        type="number"
-                                                        step="any"
-                                                        min={-180}
-                                                        max={180}
-                                                        value={manualPinLng}
-                                                        onChange={(e) => setManualPinLng(e.target.value)}
-                                                        placeholder="36.8219"
-                                                        className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-amber-500 focus:outline-none"
-                                                        required
-                                                    />
-                                                </div>
-                                                <div className="flex justify-end gap-2 sm:col-span-2">
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => setShowManualPinForm(false)}
-                                                        className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:text-white"
-                                                    >
-                                                        Cancel
-                                                    </button>
-                                                    <button
-                                                        type="submit"
-                                                        disabled={locationBusy !== null}
-                                                        className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:opacity-50"
-                                                    >
-                                                        {locationBusy === 'pin' ? 'Saving...' : 'Save Static Pin'}
-                                                    </button>
-                                                </div>
-                                            </form>
-                                        )}
-                                    </div>
-                                )}
-
-                                {canShareOrViewLocation && isCurrentUserWorker && (
-                                    <div className="space-y-2 pt-1">
-                                        {hasWorkerCoordinates && activeLocation ? (
-                                            <LinkUpNavigationMap
-                                                liveLat={activeLocation.live_lat}
-                                                liveLng={activeLocation.live_lng}
-                                                liveUpdatedAt={activeLocation.live_updated_at}
-                                                fallbackPinLat={activeLocation.fallback_pin_lat}
-                                                fallbackPinLng={activeLocation.fallback_pin_lng}
-                                            />
-                                        ) : (
-                                            <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-3 text-xs text-zinc-400">
-                                                Waiting for the Sex Enjoyer to share their live location or drop a
-                                                static meeting-point pin.
-                                            </div>
-                                        )}
-                                    </div>
-                                )}
-
-                                {linkUp.status === 'arrived' && isOpen && (
-                                    <div className="space-y-2 pt-1">
-                                        <p className="text-xs text-indigo-200/90">
-                                            Arrival recorded. Mark Completed once the Link-Up finishes.
-                                        </p>
-                                        <div className="flex flex-wrap items-center gap-2">
-                                            <button
-                                                type="button"
-                                                disabled={linkUpActionBusy !== null}
-                                                onClick={() =>
-                                                    runLinkUpAction(
-                                                        'complete',
-                                                        'post',
-                                                        `/link-ups/${linkUp.id}/completion`,
-                                                    )
-                                                }
-                                                className="rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:opacity-50"
-                                            >
-                                                {linkUpActionBusy === 'complete' ? 'Completing...' : 'Mark Completed'}
-                                            </button>
-                                        </div>
-                                    </div>
-                                )}
-
-                                {isOpen && isActiveStatus(linkUp.status) && (
-                                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800/80 pt-3">
-                                        <span className="text-[11px] font-medium text-zinc-400">Link-Up Safety</span>
-                                        <SafetyActions
-                                            targetUserId={conversation.counterpart.id}
-                                            targetDisplayName={conversation.counterpart.display_name}
-                                            conversationId={conversation.id}
-                                            linkUpId={linkUp.id}
-                                            compact
-                                        />
-                                    </div>
-                                )}
-
-                                {(linkUp.status === 'completed' || linkUp.status === 'cancelled') && (
-                                    <div className="space-y-1 rounded-lg border border-zinc-800 bg-zinc-900/70 p-2.5 text-xs text-zinc-300">
-                                        <p className="font-medium text-white">
-                                            {linkUp.status === 'completed' ? 'Link-Up Completed' : 'Link-Up Cancelled'}
-                                        </p>
-                                        {linkUp.status === 'cancelled' && linkUp.cancelled_while_en_route && (
-                                            <p className="text-rose-200/90">
-                                                Cancelled by the Sex Enjoyer after the Sex Worker was En Route.
-                                            </p>
-                                        )}
-                                        {isOpen && (
-                                            <p className="text-zinc-400">
-                                                This Conversation remains open for a 24-hour grace window
-                                                {formattedGraceClosesAt
-                                                    ? ` (auto-closes around ${formattedGraceClosesAt})`
-                                                    : ''}
-                                                .
-                                            </p>
-                                        )}
-                                    </div>
-                                )}
-
-                                {linkUp.status === 'completed' && linkUp.my_rating !== null && (
-                                    <div className="space-y-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3">
-                                        <div className="flex items-center justify-between gap-2">
-                                            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-xs font-semibold text-emerald-200">
-                                                &#9733; Rating submitted ({linkUp.my_rating.score}/5)
-                                            </span>
-                                        </div>
-                                        {linkUp.my_rating.comment.trim() !== '' && (
-                                            <p className="text-xs leading-5 text-emerald-100/90">
-                                                {linkUp.my_rating.comment}
-                                            </p>
-                                        )}
-                                    </div>
-                                )}
-
-                                {ratingTarget !== null &&
-                                    ratingTarget.id === linkUp.id &&
-                                    renderRatingPrompt(ratingTarget, 'Rate Your Counterpart')}
-                            </div>
-                        )}
-
-                        {ratingTarget !== null &&
-                            ratingTarget.id !== linkUp?.id &&
-                            renderRatingPrompt(ratingTarget, 'Rate Your Completed Link-Up')}
-
+                    <div className="max-h-[68dvh] space-y-2.5 overflow-y-auto border-t border-zinc-800/70 px-3 py-2.5">
                         {showProposeForm && canProposeLinkUp && (
                             <form
                                 onSubmit={handleProposeSubmit}
@@ -2205,12 +1795,519 @@ export default function ConversationsShow({
                             </form>
                         )}
 
-                        {previousLinkUps.length > 0 && (
-                            <details className="rounded-xl border border-zinc-800/80 bg-zinc-950/60 p-3">
+                        {linkUp && !showProposeForm && (
+                            <div className="space-y-2.5 rounded-xl border border-zinc-800 bg-zinc-950/85 p-3">
+                                {linkUp.status === 'proposed' && (
+                                    <>
+                                        <div className="space-y-1.5">
+                                            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                                                <ServiceBundleDisplay
+                                                    bundle={linkUp.service_bundle}
+                                                    variant="compact"
+                                                    className="font-medium text-zinc-100"
+                                                />
+                                                <span className="shrink-0 font-semibold text-rose-300">
+                                                    Agreed {formatKes(linkUp.agreed_rate_kes)}
+                                                </span>
+                                            </div>
+                                            <p className="text-[11px] text-zinc-400">
+                                                Proposed by {isProposer ? 'You' : conversation.counterpart.display_name}{' '}
+                                                · Settled off-platform
+                                            </p>
+                                            {linkUp.meeting_note.trim() !== '' && (
+                                                <div className="rounded-lg border border-zinc-800/80 bg-zinc-900/60 px-2.5 py-1.5 text-xs text-zinc-300">
+                                                    <span className="text-[10px] font-medium tracking-wide text-zinc-500 uppercase">
+                                                        Arrival Note:{' '}
+                                                    </span>
+                                                    <span className="whitespace-pre-wrap">{linkUp.meeting_note}</span>
+                                                </div>
+                                            )}
+                                        </div>
+
+                                        {isOpen && (
+                                            <div className="flex flex-wrap items-center gap-2">
+                                                {!isProposer ? (
+                                                    <>
+                                                        <button
+                                                            type="button"
+                                                            disabled={linkUpActionBusy !== null}
+                                                            onClick={() =>
+                                                                runLinkUpAction(
+                                                                    'confirm',
+                                                                    'post',
+                                                                    `/link-ups/${linkUp.id}/confirmation`,
+                                                                )
+                                                            }
+                                                            className="rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:opacity-50"
+                                                        >
+                                                            {linkUpActionBusy === 'confirm'
+                                                                ? 'Confirming...'
+                                                                : 'Confirm Link-Up'}
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            disabled={linkUpActionBusy !== null}
+                                                            onClick={() =>
+                                                                runLinkUpAction(
+                                                                    'decline',
+                                                                    'post',
+                                                                    `/link-ups/${linkUp.id}/decline`,
+                                                                )
+                                                            }
+                                                            className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3.5 py-2 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/20 disabled:opacity-50"
+                                                        >
+                                                            {linkUpActionBusy === 'decline'
+                                                                ? 'Declining...'
+                                                                : 'Decline'}
+                                                        </button>
+                                                    </>
+                                                ) : (
+                                                    <>
+                                                        <button
+                                                            type="button"
+                                                            disabled={linkUpActionBusy !== null}
+                                                            onClick={() =>
+                                                                runLinkUpAction(
+                                                                    'withdraw',
+                                                                    'delete',
+                                                                    `/link-ups/${linkUp.id}`,
+                                                                )
+                                                            }
+                                                            className="rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-2 text-xs font-semibold text-zinc-200 transition hover:border-zinc-600 hover:text-white disabled:opacity-50"
+                                                        >
+                                                            {linkUpActionBusy === 'withdraw'
+                                                                ? 'Withdrawing...'
+                                                                : 'Withdraw'}
+                                                        </button>
+                                                        <span className="text-[11px] text-zinc-400">
+                                                            Waiting for {conversation.counterpart.display_name} to
+                                                            respond.
+                                                        </span>
+                                                    </>
+                                                )}
+                                            </div>
+                                        )}
+                                    </>
+                                )}
+
+                                {linkUp.status === 'confirmed' && isOpen && (
+                                    <div className="space-y-2">
+                                        <p className="text-xs text-emerald-200/90">
+                                            {isCurrentUserWorker
+                                                ? 'Link-Up confirmed! You are now marked Busy and hidden from Scans.'
+                                                : `Link-Up confirmed! ${conversation.counterpart.display_name} is now marked Busy and hidden from Scans.`}
+                                        </p>
+
+                                        {isCurrentUserWorker ? (
+                                            <>
+                                                {hasEnjoyerLocation ? (
+                                                    <div className="flex flex-wrap items-center gap-2">
+                                                        <button
+                                                            type="button"
+                                                            disabled={linkUpActionBusy !== null}
+                                                            onClick={() =>
+                                                                runLinkUpAction(
+                                                                    'enroute',
+                                                                    'post',
+                                                                    `/link-ups/${linkUp.id}/en-route`,
+                                                                )
+                                                            }
+                                                            className="rounded-lg bg-sky-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-sky-400 disabled:opacity-50"
+                                                        >
+                                                            {linkUpActionBusy === 'enroute'
+                                                                ? 'Updating...'
+                                                                : 'On My Way'}
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            disabled={linkUpActionBusy !== null}
+                                                            onClick={() =>
+                                                                runLinkUpAction(
+                                                                    'cancel',
+                                                                    'post',
+                                                                    `/link-ups/${linkUp.id}/cancellation`,
+                                                                )
+                                                            }
+                                                            className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/20 disabled:opacity-50"
+                                                        >
+                                                            {linkUpActionBusy === 'cancel'
+                                                                ? 'Cancelling...'
+                                                                : 'Cancel Link-Up'}
+                                                        </button>
+                                                    </div>
+                                                ) : (
+                                                    <div className="space-y-2">
+                                                        <div className="rounded-lg border border-zinc-800 bg-zinc-900/60 px-2.5 py-2 text-xs text-zinc-300">
+                                                            Waiting for the Sex Enjoyer to share their live location or
+                                                            drop a static meeting-point pin before you head out.
+                                                        </div>
+                                                        <div className="flex flex-wrap items-center gap-2">
+                                                            <button
+                                                                type="button"
+                                                                disabled={linkUpActionBusy !== null}
+                                                                onClick={() =>
+                                                                    runLinkUpAction(
+                                                                        'cancel',
+                                                                        'post',
+                                                                        `/link-ups/${linkUp.id}/cancellation`,
+                                                                    )
+                                                                }
+                                                                className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/20 disabled:opacity-50"
+                                                            >
+                                                                {linkUpActionBusy === 'cancel'
+                                                                    ? 'Cancelling...'
+                                                                    : 'Cancel Link-Up'}
+                                                            </button>
+                                                        </div>
+                                                    </div>
+                                                )}
+                                            </>
+                                        ) : null}
+                                    </div>
+                                )}
+
+                                {linkUp.status === 'en_route' && isOpen && (
+                                    <div className="space-y-2">
+                                        <p className="text-xs text-sky-200/90">
+                                            {isCurrentUserWorker
+                                                ? 'You are En Route. Mark Arrived once you meet.'
+                                                : 'Sex Worker is En Route. Mark Arrived once you meet.'}
+                                        </p>
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            <button
+                                                type="button"
+                                                disabled={linkUpActionBusy !== null}
+                                                onClick={() =>
+                                                    runLinkUpAction('arrive', 'post', `/link-ups/${linkUp.id}/arrival`)
+                                                }
+                                                className="rounded-lg bg-indigo-500 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-indigo-400 disabled:opacity-50"
+                                            >
+                                                {linkUpActionBusy === 'arrive' ? 'Updating...' : 'Mark Arrived'}
+                                            </button>
+                                            <button
+                                                type="button"
+                                                disabled={linkUpActionBusy !== null}
+                                                onClick={() =>
+                                                    runLinkUpAction(
+                                                        'cancel',
+                                                        'post',
+                                                        `/link-ups/${linkUp.id}/cancellation`,
+                                                    )
+                                                }
+                                                className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/20 disabled:opacity-50"
+                                            >
+                                                {linkUpActionBusy === 'cancel' ? 'Cancelling...' : 'Cancel Link-Up'}
+                                            </button>
+                                        </div>
+                                    </div>
+                                )}
+
+                                {canShareOrViewLocation && !isCurrentUserWorker && (
+                                    <div className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-900/70 p-2.5">
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <div>
+                                                <p className="text-xs font-semibold text-white">
+                                                    Live Outcall Location
+                                                </p>
+                                                <p className="text-[11px] text-zinc-400">
+                                                    {linkUp.status === 'confirmed' && !linkUp.location_sharing_active
+                                                        ? 'Share your location one-way with your Sex Worker so they can head over.'
+                                                        : 'Shared one-way with your Sex Worker until arrival, cancel, Block, or 2 hours.'}
+                                                </p>
+                                            </div>
+                                            {linkUp.location_sharing_active && (
+                                                <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-200">
+                                                    {isWatchingLive ? 'Streaming Live' : 'Sharing Active'}
+                                                </span>
+                                            )}
+                                        </div>
+
+                                        {lastLocationSentAt && linkUp.location_sharing_active && (
+                                            <p className="text-[11px] text-zinc-400">
+                                                Last sent at {formatTime(lastLocationSentAt)}
+                                            </p>
+                                        )}
+
+                                        {locationError && (
+                                            <div
+                                                role="alert"
+                                                className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2 text-xs text-rose-200"
+                                            >
+                                                {locationError.message}
+                                            </div>
+                                        )}
+
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                            <button
+                                                type="button"
+                                                disabled={locationBusy !== null}
+                                                onClick={() => void handleShareLiveLocation()}
+                                                className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:opacity-50"
+                                            >
+                                                {locationBusy === 'live'
+                                                    ? 'Acquiring GPS...'
+                                                    : isWatchingLive
+                                                      ? 'Refresh Live Location'
+                                                      : 'Share Live Location'}
+                                            </button>
+
+                                            <button
+                                                type="button"
+                                                disabled={locationBusy !== null}
+                                                onClick={() => void handleDropFallbackPinFromGPS()}
+                                                className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/20 disabled:opacity-50"
+                                            >
+                                                {locationBusy === 'pin'
+                                                    ? 'Dropping Pin...'
+                                                    : 'Drop Static Meeting-Point Pin'}
+                                            </button>
+
+                                            <button
+                                                type="button"
+                                                onClick={() => setShowManualPinForm((open) => !open)}
+                                                className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-zinc-600 hover:text-white"
+                                            >
+                                                {showManualPinForm ? 'Hide Manual Pin' : 'Set Pin Manually'}
+                                            </button>
+
+                                            {(linkUp.location_sharing_active || isWatchingLive) && (
+                                                <button
+                                                    type="button"
+                                                    disabled={locationBusy !== null}
+                                                    onClick={() => void handleStopLocationSharing()}
+                                                    className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1.5 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/20 disabled:opacity-50"
+                                                >
+                                                    {locationBusy === 'stop' ? 'Stopping...' : 'Stop Sharing Location'}
+                                                </button>
+                                            )}
+                                        </div>
+
+                                        {showManualPinForm && (
+                                            <form
+                                                onSubmit={(e) => void handleManualFallbackPinSubmit(e)}
+                                                className="grid grid-cols-1 gap-2 rounded-lg border border-zinc-800 bg-zinc-950/90 p-2.5 sm:grid-cols-2"
+                                            >
+                                                <div className="space-y-1">
+                                                    <label
+                                                        htmlFor="fallback-pin-lat"
+                                                        className="text-[11px] font-medium text-zinc-300"
+                                                    >
+                                                        Latitude
+                                                    </label>
+                                                    <input
+                                                        id="fallback-pin-lat"
+                                                        type="number"
+                                                        step="any"
+                                                        min={-90}
+                                                        max={90}
+                                                        value={manualPinLat}
+                                                        onChange={(e) => setManualPinLat(e.target.value)}
+                                                        placeholder="-1.2921"
+                                                        className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-amber-500 focus:outline-none"
+                                                        required
+                                                    />
+                                                </div>
+                                                <div className="space-y-1">
+                                                    <label
+                                                        htmlFor="fallback-pin-lng"
+                                                        className="text-[11px] font-medium text-zinc-300"
+                                                    >
+                                                        Longitude
+                                                    </label>
+                                                    <input
+                                                        id="fallback-pin-lng"
+                                                        type="number"
+                                                        step="any"
+                                                        min={-180}
+                                                        max={180}
+                                                        value={manualPinLng}
+                                                        onChange={(e) => setManualPinLng(e.target.value)}
+                                                        placeholder="36.8219"
+                                                        className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-amber-500 focus:outline-none"
+                                                        required
+                                                    />
+                                                </div>
+                                                <div className="flex justify-end gap-2 sm:col-span-2">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setShowManualPinForm(false)}
+                                                        className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:text-white"
+                                                    >
+                                                        Cancel
+                                                    </button>
+                                                    <button
+                                                        type="submit"
+                                                        disabled={locationBusy !== null}
+                                                        className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:opacity-50"
+                                                    >
+                                                        {locationBusy === 'pin' ? 'Saving...' : 'Save Static Pin'}
+                                                    </button>
+                                                </div>
+                                            </form>
+                                        )}
+                                    </div>
+                                )}
+
+                                {linkUp.status === 'confirmed' && isOpen && !isCurrentUserWorker && (
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <button
+                                            type="button"
+                                            disabled={linkUpActionBusy !== null}
+                                            onClick={() =>
+                                                runLinkUpAction('cancel', 'post', `/link-ups/${linkUp.id}/cancellation`)
+                                            }
+                                            className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/20 disabled:opacity-50"
+                                        >
+                                            {linkUpActionBusy === 'cancel' ? 'Cancelling...' : 'Cancel Link-Up'}
+                                        </button>
+                                        {linkUp.location_sharing_active && (
+                                            <span className="text-[11px] text-zinc-400">
+                                                Location shared · waiting for {conversation.counterpart.display_name} to
+                                                head out.
+                                            </span>
+                                        )}
+                                    </div>
+                                )}
+
+                                {canShareOrViewLocation && isCurrentUserWorker && (
+                                    <>
+                                        {hasWorkerCoordinates && activeLocation ? (
+                                            <LinkUpNavigationMap
+                                                liveLat={activeLocation.live_lat}
+                                                liveLng={activeLocation.live_lng}
+                                                liveUpdatedAt={activeLocation.live_updated_at}
+                                                fallbackPinLat={activeLocation.fallback_pin_lat}
+                                                fallbackPinLng={activeLocation.fallback_pin_lng}
+                                            />
+                                        ) : linkUp.status === 'en_route' ? (
+                                            <div className="rounded-lg border border-zinc-800 bg-zinc-900/60 px-2.5 py-2 text-xs text-zinc-400">
+                                                Waiting for the Sex Enjoyer to share their live location or drop a
+                                                static meeting-point pin.
+                                            </div>
+                                        ) : hasEnjoyerLocation ? (
+                                            <div className="rounded-lg border border-zinc-800 bg-zinc-900/60 px-2.5 py-2 text-xs text-zinc-400">
+                                                Loading Sex Enjoyer location...
+                                            </div>
+                                        ) : null}
+                                    </>
+                                )}
+
+                                {linkUp.status === 'arrived' && isOpen && (
+                                    <div className="space-y-2">
+                                        <p className="text-xs text-indigo-200/90">
+                                            Arrival recorded. Mark Completed once the Link-Up finishes.
+                                        </p>
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            <button
+                                                type="button"
+                                                disabled={linkUpActionBusy !== null}
+                                                onClick={() =>
+                                                    runLinkUpAction(
+                                                        'complete',
+                                                        'post',
+                                                        `/link-ups/${linkUp.id}/completion`,
+                                                    )
+                                                }
+                                                className="rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:opacity-50"
+                                            >
+                                                {linkUpActionBusy === 'complete' ? 'Completing...' : 'Mark Completed'}
+                                            </button>
+                                        </div>
+                                    </div>
+                                )}
+
+                                {(linkUp.status === 'completed' || linkUp.status === 'cancelled') && (
+                                    <div className="space-y-1 rounded-lg border border-zinc-800 bg-zinc-900/70 px-2.5 py-2 text-xs text-zinc-300">
+                                        <p className="font-medium text-white">
+                                            {linkUp.status === 'completed' ? 'Link-Up Completed' : 'Link-Up Cancelled'}
+                                        </p>
+                                        {linkUp.status === 'cancelled' && linkUp.cancelled_while_en_route && (
+                                            <p className="text-rose-200/90">
+                                                {isCurrentUserWorker
+                                                    ? 'Cancelled by the Sex Enjoyer after you were En Route.'
+                                                    : 'Cancelled by you after the Sex Worker was En Route.'}
+                                            </p>
+                                        )}
+                                        {isOpen && (
+                                            <p className="text-zinc-400">
+                                                This Conversation remains open for a 24-hour grace window
+                                                {formattedGraceClosesAt
+                                                    ? ` (auto-closes around ${formattedGraceClosesAt})`
+                                                    : ''}
+                                                .
+                                            </p>
+                                        )}
+                                    </div>
+                                )}
+
+                                {linkUp.status === 'completed' && linkUp.my_rating !== null && (
+                                    <div className="space-y-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-2.5">
+                                        <div className="flex items-center justify-between gap-2">
+                                            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-xs font-semibold text-emerald-200">
+                                                &#9733; Rating submitted ({linkUp.my_rating.score}/5)
+                                            </span>
+                                        </div>
+                                        {linkUp.my_rating.comment.trim() !== '' && (
+                                            <p className="text-xs leading-5 text-emerald-100/90">
+                                                {linkUp.my_rating.comment}
+                                            </p>
+                                        )}
+                                    </div>
+                                )}
+
+                                {ratingTarget !== null &&
+                                    ratingTarget.id === linkUp.id &&
+                                    renderRatingPrompt(ratingTarget, 'Rate Your Counterpart')}
+
+                                {linkUp.status !== 'proposed' && (
+                                    <details className="border-t border-zinc-800/80 pt-2">
+                                        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-[11px] text-zinc-400 hover:text-zinc-200">
+                                            <span className="truncate">
+                                                <ServiceBundleDisplay
+                                                    bundle={linkUp.service_bundle}
+                                                    variant="compact"
+                                                />
+                                                {linkUp.meeting_note.trim() !== '' ? ` · ${linkUp.meeting_note}` : ''}
+                                            </span>
+                                            <span className="shrink-0 text-[10px] font-medium text-zinc-500">
+                                                Terms
+                                            </span>
+                                        </summary>
+                                        <div className="mt-2 space-y-2">
+                                            <ServiceBundleDisplay
+                                                bundle={linkUp.service_bundle}
+                                                className="border-zinc-800/80 bg-zinc-900/60"
+                                            />
+                                            <p className="text-[11px] text-zinc-400">
+                                                Proposed by {isProposer ? 'You' : conversation.counterpart.display_name}{' '}
+                                                · Settled off-platform
+                                            </p>
+                                            {linkUp.meeting_note.trim() !== '' && (
+                                                <div className="rounded-lg border border-zinc-800/80 bg-zinc-900/60 p-2 text-xs text-zinc-300">
+                                                    <p className="text-[10px] font-medium tracking-wide text-zinc-500 uppercase">
+                                                        Arrival Note
+                                                    </p>
+                                                    <p className="mt-0.5 leading-5 whitespace-pre-wrap">
+                                                        {linkUp.meeting_note}
+                                                    </p>
+                                                </div>
+                                            )}
+                                        </div>
+                                    </details>
+                                )}
+                            </div>
+                        )}
+
+                        {ratingTarget !== null &&
+                            ratingTarget.id !== linkUp?.id &&
+                            renderRatingPrompt(ratingTarget, 'Rate Your Completed Link-Up')}
+
+                        {previousLinkUps.length > 0 && !showProposeForm && (
+                            <details className="rounded-xl border border-zinc-800/80 bg-zinc-950/60 px-3 py-2">
                                 <summary className="cursor-pointer text-xs font-medium text-zinc-300 hover:text-white">
                                     Previous Link-Ups ({previousLinkUps.length})
                                 </summary>
-                                <ul className="mt-3 space-y-2.5">
+                                <ul className="mt-2.5 space-y-2">
                                     {previousLinkUps.map((past) => (
                                         <li
                                             key={past.id}

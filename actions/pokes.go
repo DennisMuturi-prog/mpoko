@@ -173,6 +173,96 @@ func CheckPokeEligibility(ctx context.Context, enjoyerID, workerUserID int64, wo
 	}, nil
 }
 
+// CheckPokeEligibilityForOnlineWorkers evaluates Poke eligibility in bulk for already-filtered Online, unblocked Sex Workers.
+func CheckPokeEligibilityForOnlineWorkers(ctx context.Context, enjoyerID int64, workerIDs []int64) (map[int64]PokeEligibility, error) {
+	eligibility := make(map[int64]PokeEligibility, len(workerIDs))
+	for _, workerID := range workerIDs {
+		eligibility[workerID] = PokeEligibility{
+			CanPoke: true,
+			Code:    "ready",
+			Reason:  "",
+		}
+	}
+
+	if enjoyerID <= 0 || len(workerIDs) == 0 {
+		return eligibility, nil
+	}
+
+	now := date.Now(ctx).UTC()
+
+	openConvs, err := model.Query[models.Conversation]().
+		WhereEq("enjoyer_id", enjoyerID).
+		WhereIn("worker_id", workerIDs).
+		WhereEq("status", models.ConversationOpen).
+		OrderByDesc("id").
+		Get(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("check batch open conversation eligibility: %w", err)
+	}
+	for _, conv := range openConvs {
+		if current := eligibility[conv.WorkerID]; current.CanPoke {
+			id := conv.ID
+			eligibility[conv.WorkerID] = PokeEligibility{
+				CanPoke:                false,
+				Code:                   "open_conversation",
+				Reason:                 "You already have an open Conversation with this Sex Worker.",
+				ExistingConversationID: &id,
+			}
+		}
+	}
+
+	pendingPokes, err := model.Query[models.Poke]().
+		WhereEq("enjoyer_id", enjoyerID).
+		WhereIn("worker_id", workerIDs).
+		WhereEq("status", models.PokePending).
+		WhereGt("expires_at", now).
+		OrderByDesc("id").
+		Get(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("check batch pending poke eligibility: %w", err)
+	}
+	for _, poke := range pendingPokes {
+		if current := eligibility[poke.WorkerID]; current.CanPoke {
+			id := poke.ID
+			eligibility[poke.WorkerID] = PokeEligibility{
+				CanPoke:       false,
+				Code:          "pending_poke",
+				Reason:        "You already have a pending Poke waiting for a response.",
+				PendingPokeID: &id,
+			}
+		}
+	}
+
+	cooldownCutoff := now.Add(-PokeDeclineCooldown)
+	declinedPokes, err := model.Query[models.Poke]().
+		WhereEq("enjoyer_id", enjoyerID).
+		WhereIn("worker_id", workerIDs).
+		WhereEq("status", models.PokeDeclined).
+		WhereGt("responded_at", cooldownCutoff).
+		OrderByDesc("responded_at").
+		Get(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("check batch decline cooldown eligibility: %w", err)
+	}
+	for _, poke := range declinedPokes {
+		if current := eligibility[poke.WorkerID]; current.CanPoke {
+			var endsAt *time.Time
+			if poke.RespondedAt != nil {
+				t := poke.RespondedAt.UTC().Add(PokeDeclineCooldown)
+				endsAt = &t
+			}
+			eligibility[poke.WorkerID] = PokeEligibility{
+				CanPoke:        false,
+				Code:           "decline_cooldown",
+				Reason:         "Your previous Poke was declined. You can send another Poke after the 24-hour cooldown.",
+				CooldownEndsAt: endsAt,
+			}
+		}
+	}
+
+	return eligibility, nil
+}
+
 func SendPoke(ctx context.Context, enjoyer *models.User, workerUserID int64, serviceIDs []int64, note string) (models.Poke, error) {
 	if enjoyer == nil || !enjoyer.IsSexEnjoyer() || enjoyer.IsSuspended() {
 		return models.Poke{}, ErrPokeForbidden

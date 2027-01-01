@@ -26,6 +26,8 @@ func Store(r *web.Request) *web.Response {
 			return web.Abort(http.StatusForbidden)
 		case errors.Is(err, actions.ErrLinkUpInvalidTransition):
 			return web.Invalid("link_up", "Only a confirmed Link-Up can be marked En Route.")
+		case errors.Is(err, actions.ErrLinkUpLocationRequired):
+			return web.Invalid("link_up", "Wait for the Sex Enjoyer to share their location before marking En Route.")
 		default:
 			return web.Fail(err)
 		}

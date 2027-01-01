@@ -17,6 +17,7 @@ export interface SavedScanState {
     scanKey: string;
     viewMode: ScanViewMode;
     selectedWorkerId: number | null;
+    scopedWorkerIds?: number[] | null;
     lastScannedAt: number | null;
     lastScanWasAuto: boolean;
     locationAccuracyM: number | null;
@@ -106,9 +107,34 @@ export function readSavedScanState(userId: number | null, scanKey: string): Save
 }
 
 export function saveScanState(next: SavedScanState): void {
-    savedScanState = next;
+    savedScanState = {
+        ...next,
+        scopedWorkerIds: next.scopedWorkerIds ? [...next.scopedWorkerIds] : null,
+    };
 }
 
 export function clearSavedScanState(): void {
     savedScanState = null;
+}
+
+export function reconcileScopedWorkerIds(
+    scopedWorkerIds: number[] | null | undefined,
+    availableWorkerIds: readonly number[],
+): number[] | null {
+    if (!scopedWorkerIds || scopedWorkerIds.length === 0) {
+        return null;
+    }
+
+    const available = new Set(availableWorkerIds);
+    const seen = new Set<number>();
+    const reconciled: number[] = [];
+
+    for (const id of scopedWorkerIds) {
+        if (available.has(id) && !seen.has(id)) {
+            seen.add(id);
+            reconciled.push(id);
+        }
+    }
+
+    return reconciled.length > 0 ? reconciled : null;
 }

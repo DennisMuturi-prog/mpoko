@@ -73,6 +73,7 @@ type ScanResultCard struct {
 	Services              []ScanServiceSummary `json:"services"`
 	RatingAverage         *float64             `json:"rating_average"`
 	RatingCount           int                  `json:"rating_count"`
+	PokeEligibility       PokeEligibility      `json:"poke_eligibility"`
 }
 
 type nearbyWorkerRow struct {
@@ -333,8 +334,15 @@ func ScanNearbyWorkers(ctx context.Context, params ScanParams) ([]ScanResultCard
 	totalCount := rows[0].TotalCount
 
 	profileIDs := make([]int64, len(rows))
+	workerIDs := make([]int64, len(rows))
 	for i, row := range rows {
 		profileIDs[i] = row.ProfileID
+		workerIDs[i] = row.WorkerID
+	}
+
+	eligibilityByWorker, err := CheckPokeEligibilityForOnlineWorkers(ctx, params.ViewerID, workerIDs)
+	if err != nil {
+		return nil, 0, fmt.Errorf("load scan poke eligibility: %w", err)
 	}
 
 	covers, err := model.Query[models.GalleryPhoto]().
@@ -425,6 +433,7 @@ func ScanNearbyWorkers(ctx context.Context, params ScanParams) ([]ScanResultCard
 			Services:              workerServices,
 			RatingAverage:         ratingAverage,
 			RatingCount:           row.RatingCount,
+			PokeEligibility:       eligibilityByWorker[row.WorkerID],
 		})
 	}
 

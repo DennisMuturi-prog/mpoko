@@ -250,9 +250,24 @@ export function AppShell({ children }: AppShellProps) {
             setPendingPath(null);
         });
 
+        const removeNavigate = router.on('navigate', (event) => {
+            if (event.detail.type !== 'history') {
+                return;
+            }
+            const component = event.detail.page.component;
+            if (
+                component === 'Worker/Dashboard' ||
+                component === 'Conversations/Show' ||
+                component === 'Enjoyer/WorkerProfile'
+            ) {
+                router.reload();
+            }
+        });
+
         return () => {
             removeStart();
             removeFinish();
+            removeNavigate();
         };
     }, []);
 

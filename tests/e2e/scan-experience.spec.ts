@@ -8,6 +8,7 @@ import {
     getNearbyEnjoyerCoords,
     getWorkerAccount,
     getWorkerCoords,
+    goOfflineFromWorkerDashboard,
     goOnlineFromWorkerDashboard,
     loginAccount,
 } from './helpers';
@@ -16,6 +17,53 @@ const MOMBASA_REMOTE_COORDS = {
     latitude: -4.0435,
     longitude: 39.6682,
 } as const;
+
+const NAKURU_CLUSTER_COORDS_A = {
+    latitude: -0.3031,
+    longitude: 36.08,
+} as const;
+
+const NAKURU_CLUSTER_COORDS_B = {
+    latitude: -0.3031,
+    longitude: 36.08,
+} as const;
+
+const NAKURU_STANDALONE_COORDS = {
+    latitude: -0.325,
+    longitude: 36.08,
+} as const;
+
+const NAKURU_ENJOYER_COORDS = {
+    latitude: -0.306,
+    longitude: 36.082,
+} as const;
+
+function alignConcentratedWorkerZones(payload: unknown, anchorName: string, companionName: string): boolean {
+    if (typeof payload !== 'object' || payload === null) {
+        return false;
+    }
+
+    const props = (payload as { props?: { results?: unknown } }).props;
+    if (!props || !Array.isArray(props.results)) {
+        return false;
+    }
+
+    const results = props.results as Array<{
+        display_name?: string;
+        zone_lat?: number;
+        zone_lng?: number;
+    }>;
+
+    const anchor = results.find((item) => item.display_name === anchorName);
+    const companion = results.find((item) => item.display_name === companionName);
+    if (!anchor || !companion || typeof anchor.zone_lat !== 'number' || typeof anchor.zone_lng !== 'number') {
+        return false;
+    }
+
+    companion.zone_lat = anchor.zone_lat;
+    companion.zone_lng = anchor.zone_lng;
+    return true;
+}
 
 test('authenticated users visiting / redirect directly to their role home without a Continue as page', async ({
     browser,
@@ -120,6 +168,7 @@ test('map-first Scan experience on mobile shows avatar markers, docked preview, 
         const viewProfileLink = previewCard.getByRole('link', { name: 'View Profile' });
         await expect(viewProfileLink).toBeVisible();
         await expect(viewProfileLink).toHaveAttribute('href', /\/workers\/\d+/);
+        await expect(previewCard.getByRole('button', { name: 'Poke' })).toBeVisible();
 
         // Verify exact GPS coordinates of the Sex Worker are never leaked in the Scan DOM.
         const scanDomText = await enjoyerPage.locator('body').innerText();
@@ -366,6 +415,366 @@ test('persistent mobile SPA layout keeps header and bottom nav mounted across ta
         expect(fullDocumentReloads).toBe(0);
     } finally {
         await workerContext.close();
+        await enjoyerContext.close();
+    }
+});
+
+test('tapping a map icon lets a Sex Enjoyer send a Poke directly from the preview card', async ({ browser }) => {
+    const worker = getWorkerAccount(7);
+    const enjoyer = getEnjoyerAccount(3);
+    const workerDisplayName = worker.display_name;
+
+    const workerContext = await createMobileContext(browser, getWorkerCoords(worker));
+    const enjoyerContext = await createMobileContext(browser, getNearbyEnjoyerCoords(worker));
+    const workerPage = await workerContext.newPage();
+    const enjoyerPage = await enjoyerContext.newPage();
+
+    try {
+        await loginAccount(workerPage, worker);
+        await configureWorkerProfile(workerPage, {
+            bio: 'Quick direct Poke test worker.',
+            services: [
+                { name: 'Short Time', rateKes: 3500 },
+                { name: 'Massage', rateKes: 2500 },
+            ],
+        });
+        await goOnlineFromWorkerDashboard(workerPage);
+
+        await loginAccount(enjoyerPage, enjoyer);
+        await expect(enjoyerPage).toHaveURL(/\/scan\?.*lat=/);
+
+        const fuzzyMap = enjoyerPage.locator('[aria-label="Fuzzy Scan overview map"]');
+        await expect(fuzzyMap).toBeVisible();
+
+        const workerMarker = fuzzyMap.getByRole('button', { name: new RegExp(workerDisplayName) });
+        await expect(workerMarker).toBeVisible();
+        await workerMarker.click();
+
+        const previewCard = enjoyerPage.getByRole('region', { name: `${workerDisplayName} preview` });
+        await expect(previewCard).toBeVisible();
+        await expect(previewCard.getByRole('link', { name: 'View Profile' })).toBeVisible();
+
+        await previewCard.getByRole('button', { name: 'Poke' }).click();
+
+        const pokeDialog = enjoyerPage.getByRole('dialog', { name: `Poke ${workerDisplayName}` });
+        await expect(pokeDialog).toBeVisible();
+        const servicePicker = pokeDialog.getByRole('group', { name: 'Select Services for Poke' });
+        await servicePicker.getByRole('button', { name: /Short Time/ }).click();
+        await pokeDialog.locator('#poke-note').fill('Poking straight from the map!');
+        await pokeDialog.getByRole('button', { name: 'Send a Poke' }).click();
+
+        await expect(enjoyerPage).toHaveURL(/\/pokes$/);
+        const sentPoke = enjoyerPage.locator('li', { hasText: workerDisplayName }).first();
+        await expect(sentPoke).toBeVisible();
+        await expect(sentPoke).toContainText('Short Time');
+        await expect(sentPoke).toContainText('Poking straight from the map!');
+
+        // Returning to Scan via bottom nav reflects Pending Poke on the map preview card.
+        const primaryNav = enjoyerPage.locator('nav[aria-label="Primary navigation"]');
+        await primaryNav.getByRole('link', { name: 'Scan' }).click();
+        await expect(enjoyerPage).toHaveURL(/\/scan\?.*lat=/);
+        await expect(fuzzyMap).toBeVisible();
+
+        const returnedPreviewCard = enjoyerPage.getByRole('region', { name: `${workerDisplayName} preview` });
+        await expect(returnedPreviewCard).toBeVisible();
+        await expect(returnedPreviewCard.getByRole('link', { name: 'Pending Poke' })).toBeVisible();
+        await expect(returnedPreviewCard.getByRole('button', { name: 'Poke' })).toHaveCount(0);
+    } finally {
+        await workerContext.close();
+        await enjoyerContext.close();
+    }
+});
+
+test('tapping a tight Scan map concentration opens a scoped List view and preserves area scope across profile navigation on mobile', async ({
+    browser,
+}) => {
+    const clusterWorkerA = getWorkerAccount(8);
+    const clusterWorkerB = getWorkerAccount(9);
+    const standaloneWorker = getWorkerAccount(10);
+    const enjoyer = getEnjoyerAccount(4);
+
+    const workerAContext = await createMobileContext(browser, NAKURU_CLUSTER_COORDS_A);
+    const workerBContext = await createMobileContext(browser, NAKURU_CLUSTER_COORDS_B);
+    const workerCContext = await createMobileContext(browser, NAKURU_STANDALONE_COORDS);
+    const enjoyerContext = await createMobileContext(browser, NAKURU_ENJOYER_COORDS);
+
+    const workerAPage = await workerAContext.newPage();
+    const workerBPage = await workerBContext.newPage();
+    const workerCPage = await workerCContext.newPage();
+    const enjoyerPage = await enjoyerContext.newPage();
+
+    try {
+        // Configure all 3 Sex Workers in an isolated Nakuru region and force a fresh Go Online
+        // so their server presence updates from seeded Kiambu coordinates to Nakuru.
+        const workerSetups = [
+            {
+                page: workerAPage,
+                account: clusterWorkerA,
+                bio: 'Warm companionship in Nakuru town center.',
+                rateKes: 3000,
+            },
+            {
+                page: workerBPage,
+                account: clusterWorkerB,
+                bio: 'Friendly outcall company near Nakuru CBD.',
+                rateKes: 3500,
+            },
+            {
+                page: workerCPage,
+                account: standaloneWorker,
+                bio: 'Relaxed sessions in southern Nakuru.',
+                rateKes: 4000,
+            },
+        ];
+
+        for (const setup of workerSetups) {
+            await loginAccount(setup.page, setup.account);
+            await configureWorkerProfile(setup.page, {
+                bio: setup.bio,
+                services: [{ name: 'Short Time', rateKes: setup.rateKes }],
+            });
+            await goOfflineFromWorkerDashboard(setup.page);
+            await goOnlineFromWorkerDashboard(setup.page);
+        }
+
+        // Keep real backend Scan responses while aligning worker 9's fuzzy zone to worker 8's
+        // fuzzy zone so workers 8 & 9 form a deterministic tight cluster while worker 10 stays standalone.
+        await enjoyerContext.route('**/scan?*', async (route) => {
+            const response = await route.fetch();
+            const contentType = response.headers()['content-type'] ?? '';
+            const headers = { ...response.headers() };
+            delete headers['content-length'];
+            delete headers['content-encoding'];
+
+            if (contentType.includes('application/json')) {
+                const bodyText = await response.text();
+                try {
+                    const parsed = JSON.parse(bodyText) as unknown;
+                    if (
+                        alignConcentratedWorkerZones(parsed, clusterWorkerA.display_name, clusterWorkerB.display_name)
+                    ) {
+                        await route.fulfill({
+                            status: response.status(),
+                            headers,
+                            body: JSON.stringify(parsed),
+                        });
+                        return;
+                    }
+                } catch {
+                    // Fall through and return the original response untouched.
+                }
+
+                await route.fulfill({
+                    status: response.status(),
+                    headers,
+                    body: bodyText,
+                });
+                return;
+            }
+
+            if (contentType.includes('text/html')) {
+                const html = await response.text();
+
+                // Inertia v3 initial HTML embeds page JSON in <script data-page="..." type="application/json">.
+                const scriptMatch = html.match(/(<script\b[^>]*\bdata-page="[^"]*"[^>]*>)([\s\S]*?)(<\/script>)/i);
+                if (scriptMatch) {
+                    try {
+                        const parsed = JSON.parse(scriptMatch[2]) as unknown;
+                        if (
+                            alignConcentratedWorkerZones(
+                                parsed,
+                                clusterWorkerA.display_name,
+                                clusterWorkerB.display_name,
+                            )
+                        ) {
+                            const updatedJson = JSON.stringify(parsed).replace(/</g, '\\u003c');
+                            const updatedHtml = html.replace(
+                                scriptMatch[0],
+                                () => `${scriptMatch[1]}${updatedJson}${scriptMatch[3]}`,
+                            );
+                            await route.fulfill({
+                                status: response.status(),
+                                headers,
+                                body: updatedHtml,
+                            });
+                            return;
+                        }
+                    } catch {
+                        // Fall through to attribute check / untouched response.
+                    }
+                }
+
+                // Fallback for attribute-encoded data-page="...".
+                const attrMatch = html.match(/(\bdata-page=")([^"]+)(")/i);
+                if (attrMatch) {
+                    try {
+                        const decoded = attrMatch[2]
+                            .replaceAll('&quot;', '"')
+                            .replaceAll('&#39;', "'")
+                            .replaceAll('&lt;', '<')
+                            .replaceAll('&gt;', '>')
+                            .replaceAll('&amp;', '&');
+                        const parsed = JSON.parse(decoded) as unknown;
+                        if (
+                            alignConcentratedWorkerZones(
+                                parsed,
+                                clusterWorkerA.display_name,
+                                clusterWorkerB.display_name,
+                            )
+                        ) {
+                            const reencoded = JSON.stringify(parsed)
+                                .replaceAll('&', '&amp;')
+                                .replaceAll('"', '&quot;')
+                                .replaceAll('<', '&lt;')
+                                .replaceAll('>', '&gt;');
+                            const updatedHtml = html.replace(
+                                attrMatch[0],
+                                () => `${attrMatch[1]}${reencoded}${attrMatch[3]}`,
+                            );
+                            await route.fulfill({
+                                status: response.status(),
+                                headers,
+                                body: updatedHtml,
+                            });
+                            return;
+                        }
+                    } catch {
+                        // Fall through and return the original response untouched.
+                    }
+                }
+
+                await route.fulfill({
+                    status: response.status(),
+                    headers,
+                    body: html,
+                });
+                return;
+            }
+
+            await route.fulfill({ response });
+        });
+
+        // Sign in Sex Enjoyer 4 (Dante) -> auto-Scans Nakuru into Map-First view.
+        await loginAccount(enjoyerPage, enjoyer);
+        await expect(enjoyerPage).toHaveURL(/\/scan\?.*lat=/);
+
+        const initialScanUrl = enjoyerPage.url();
+        const fuzzyMap = enjoyerPage.locator('[aria-label="Fuzzy Scan overview map"]');
+        await expect(fuzzyMap).toBeVisible();
+
+        // 1. Verify tight concentration cluster marker (+1) and standalone marker for worker 10.
+        const clusterMarker = fuzzyMap.locator('[data-cluster-marker][data-cluster-count="2"]');
+        await expect(clusterMarker).toBeVisible();
+        await expect(clusterMarker).toContainText('+1');
+
+        const standaloneMarkers = fuzzyMap.locator('button[data-worker-marker]');
+        await expect(standaloneMarkers).toHaveCount(1);
+        await expect(standaloneMarkers).toBeVisible();
+        await expect(standaloneMarkers).toHaveAttribute('aria-label', new RegExp(standaloneWorker.display_name));
+
+        // 2. Verify top-right crowding status pill and zero horizontal scroll overflow on 390x844.
+        const crowdingPill = enjoyerPage.getByRole('button', {
+            name: /Approximate locations, 2 in clusters\. View List/i,
+        });
+        await expect(crowdingPill).toBeVisible();
+        await expect(crowdingPill).toContainText('Approximate locations');
+        await expect(crowdingPill).toContainText('2 in clusters');
+        await expect(crowdingPill).toContainText('View List');
+
+        const mapLayoutMetrics = await enjoyerPage.evaluate(() => ({
+            innerWidth: window.innerWidth,
+            scrollWidth: document.documentElement.scrollWidth,
+        }));
+        expect(mapLayoutMetrics.scrollWidth).toBeLessThanOrEqual(mapLayoutMetrics.innerWidth);
+
+        // 3. Clicking the top-right View List pill switches to full List view with all 3 Sex Workers
+        // and no Area filter banner.
+        const viewModeGroup = enjoyerPage.getByRole('group', { name: 'View mode' });
+        const mapToggle = viewModeGroup.getByRole('button', { name: 'Map' });
+        const listToggle = viewModeGroup.getByRole('button', { name: 'List' });
+        const listSection = enjoyerPage.locator('section[aria-label="Nearby Online Sex Workers"]');
+        const areaFilterBanner = enjoyerPage.getByRole('region', { name: 'Area filter' });
+
+        await crowdingPill.click();
+        await expect(listToggle).toHaveAttribute('aria-pressed', 'true');
+        await expect(fuzzyMap).toHaveCount(0);
+        await expect(areaFilterBanner).toHaveCount(0);
+        await expect(listSection).toBeVisible();
+        await expect(listSection.locator('a', { hasText: clusterWorkerA.display_name })).toHaveCount(1);
+        await expect(listSection.locator('a', { hasText: clusterWorkerB.display_name })).toHaveCount(1);
+        await expect(listSection.locator('a', { hasText: standaloneWorker.display_name })).toHaveCount(1);
+
+        // 4. Switching back to Map via View mode toggle restores the map and cluster marker.
+        await mapToggle.click();
+        await expect(mapToggle).toHaveAttribute('aria-pressed', 'true');
+        await expect(fuzzyMap).toBeVisible();
+        await expect(clusterMarker).toBeVisible();
+        await expect(clusterMarker).toContainText('+1');
+
+        // 5. Tapping the tight +1 cluster marker switches directly to scoped List view.
+        await clusterMarker.click();
+        await expect(listToggle).toHaveAttribute('aria-pressed', 'true');
+        await expect(fuzzyMap).toHaveCount(0);
+        await expect(areaFilterBanner).toBeVisible();
+        await expect(areaFilterBanner).toContainText('Showing 2 Sex Workers in this area');
+        await expect(listSection.locator('a', { hasText: clusterWorkerA.display_name })).toHaveCount(1);
+        await expect(listSection.locator('a', { hasText: clusterWorkerB.display_name })).toHaveCount(1);
+        await expect(listSection.locator('a', { hasText: standaloneWorker.display_name })).toHaveCount(0);
+
+        const scopedListMetrics = await enjoyerPage.evaluate(() => ({
+            innerWidth: window.innerWidth,
+            scrollWidth: document.documentElement.scrollWidth,
+        }));
+        expect(scopedListMetrics.scrollWidth).toBeLessThanOrEqual(scopedListMetrics.innerWidth);
+
+        // 6. Opening a scoped Sex Worker profile and clicking Back to Scan preserves scoped List view
+        // with zero full document reloads.
+        let fullDocumentReloads = 0;
+        enjoyerPage.on('load', () => {
+            fullDocumentReloads += 1;
+        });
+
+        await listSection.locator('a', { hasText: clusterWorkerA.display_name }).first().click();
+        await expect(enjoyerPage).toHaveURL(/\/workers\/\d+\?.*radius_km=10/);
+        await expect(enjoyerPage.getByRole('heading', { name: new RegExp(clusterWorkerA.display_name) })).toBeVisible();
+
+        await enjoyerPage.getByRole('link', { name: /Back to Scan/ }).click();
+        await expect(enjoyerPage).toHaveURL(initialScanUrl);
+        await expect(listToggle).toHaveAttribute('aria-pressed', 'true');
+        await expect(areaFilterBanner).toBeVisible();
+        await expect(areaFilterBanner).toContainText('Showing 2 Sex Workers in this area');
+        await expect(listSection.locator('a', { hasText: clusterWorkerA.display_name })).toHaveCount(1);
+        await expect(listSection.locator('a', { hasText: clusterWorkerB.display_name })).toHaveCount(1);
+        await expect(listSection.locator('a', { hasText: standaloneWorker.display_name })).toHaveCount(0);
+        expect(fullDocumentReloads).toBe(0);
+
+        // 7. Clicking "Show all 3" clears the area filter banner and displays all 3 Sex Workers.
+        await areaFilterBanner.getByRole('button', { name: 'Show all 3' }).click();
+        await expect(areaFilterBanner).toHaveCount(0);
+        await expect(listSection.locator('a', { hasText: clusterWorkerA.display_name })).toHaveCount(1);
+        await expect(listSection.locator('a', { hasText: clusterWorkerB.display_name })).toHaveCount(1);
+        await expect(listSection.locator('a', { hasText: standaloneWorker.display_name })).toHaveCount(1);
+
+        // 8. Re-entering scoped List view from the cluster and clicking "Back to Map" returns to Map view.
+        await mapToggle.click();
+        await expect(fuzzyMap).toBeVisible();
+        await expect(clusterMarker).toBeVisible();
+
+        await clusterMarker.click();
+        await expect(areaFilterBanner).toBeVisible();
+        await expect(areaFilterBanner).toContainText('Showing 2 Sex Workers in this area');
+
+        await areaFilterBanner.getByRole('button', { name: 'Back to Map' }).click();
+        await expect(fuzzyMap).toBeVisible();
+        await expect(mapToggle).toHaveAttribute('aria-pressed', 'true');
+        await expect(areaFilterBanner).toHaveCount(0);
+    } finally {
+        await goOfflineFromWorkerDashboard(workerAPage);
+        await goOfflineFromWorkerDashboard(workerBPage);
+        await goOfflineFromWorkerDashboard(workerCPage);
+        await workerAContext.close();
+        await workerBContext.close();
+        await workerCContext.close();
         await enjoyerContext.close();
     }
 });
