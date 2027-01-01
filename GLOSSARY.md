@@ -52,8 +52,12 @@ _Avoid_: Booked, occupied, engaged
 
 ## Matching & Link-Up
 
+**Service Bundle**:
+An immutable snapshot of one or more of a **Sex Worker**'s **Services** and their listed **Rates** at the moment of selection, attached to a **Poke** or **Link-Up** with a calculated total.
+_Avoid_: Service request, package, cart, order
+
 **Poke**:
-A time-limited expression of interest sent by a **Sex Enjoyer** to a **Sex Worker**—optionally naming a **Service** and short note—that must be accepted before a **Conversation** opens.
+A time-limited expression of interest sent by a **Sex Enjoyer** to a **Sex Worker**—optionally attaching a **Service Bundle** and short note—that must be accepted before a **Conversation** opens.
 _Avoid_: Request, match, ping, wave
 
 **Conversation**:
@@ -61,7 +65,7 @@ A real-time text chat between a **Sex Worker** and a **Sex Enjoyer**, created wh
 _Avoid_: Chat, thread, DM, room
 
 **Link-Up**:
-An outcall meetup—proposed in a **Conversation** with an agreed **Service** and **Rate** and mutually confirmed—progressing through en route, arrived, and completed (or cancelled), during which the **Sex Enjoyer** shares their live location until arrival.
+An outcall meetup—proposed in a **Conversation** with a **Service Bundle** and an agreed **Rate**, then mutually confirmed—progressing through en route, arrived, and completed (or cancelled), during which the **Sex Enjoyer** shares their live location until arrival.
 _Avoid_: Booking, appointment, order, trip, session
 
 ## Trust & Safety
