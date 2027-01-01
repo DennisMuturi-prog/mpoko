@@ -12,10 +12,15 @@ import (
 	"app/support/verification"
 )
 
+const maxWebhookBodyBytes = 1 << 20
+
 func Store(r *web.Request) *web.Response {
-	rawBody, err := io.ReadAll(r.Body)
+	rawBody, err := io.ReadAll(io.LimitReader(r.Body, maxWebhookBodyBytes+1))
 	if err != nil {
 		return web.Fail(err)
+	}
+	if len(rawBody) > maxWebhookBodyBytes {
+		return web.JSON(map[string]string{"error": "payload too large"}).WithStatus(http.StatusRequestEntityTooLarge)
 	}
 
 	decision, err := services.From(r).Verification.ParseWebhook(r, rawBody, r.Header)

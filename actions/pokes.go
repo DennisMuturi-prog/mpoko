@@ -214,6 +214,7 @@ func SendPoke(ctx context.Context, enjoyer *models.User, workerUserID int64, ser
 	}
 
 	var created models.Poke
+	var createdEvt events.PokeCreated
 	err = db.Transaction(ctx, func(ctx context.Context) error {
 		now := date.Now(ctx).UTC()
 
@@ -300,7 +301,7 @@ func SendPoke(ctx context.Context, enjoyer *models.User, workerUserID int64, ser
 		}
 		ratingAgg := ratingsMap[enjoyer.ID]
 
-		if err := event.Dispatch(ctx, events.PokeCreated{
+		createdEvt = events.PokeCreated{
 			ID:                        created.ID,
 			WorkerID:                  created.WorkerID,
 			EnjoyerID:                 created.EnjoyerID,
@@ -316,14 +317,16 @@ func SendPoke(ctx context.Context, enjoyer *models.User, workerUserID int64, ser
 			Status:                    created.Status,
 			ExpiresAt:                 created.ExpiresAt,
 			CreatedAt:                 created.CreatedAt,
-		}); err != nil {
-			return fmt.Errorf("dispatch poke created event: %w", err)
 		}
 
 		return nil
 	})
 	if err != nil {
 		return models.Poke{}, err
+	}
+
+	if err := event.Dispatch(ctx, createdEvt); err != nil {
+		return created, fmt.Errorf("dispatch poke created event: %w", err)
 	}
 
 	return created, nil
@@ -335,6 +338,7 @@ func WithdrawPoke(ctx context.Context, enjoyer *models.User, pokeID int64) (mode
 	}
 
 	var poke models.Poke
+	var updatedEvt events.PokeUpdated
 	var expired bool
 
 	err := db.Transaction(ctx, func(ctx context.Context) error {
@@ -364,6 +368,13 @@ func WithdrawPoke(ctx context.Context, enjoyer *models.User, pokeID int64) (mode
 				return fmt.Errorf("mark poke expired: %w", err)
 			}
 			expired = true
+			updatedEvt = events.PokeUpdated{
+				ID:          poke.ID,
+				WorkerID:    poke.WorkerID,
+				EnjoyerID:   poke.EnjoyerID,
+				Status:      poke.Status,
+				RespondedAt: poke.RespondedAt,
+			}
 
 			return nil
 		}
@@ -375,20 +386,22 @@ func WithdrawPoke(ctx context.Context, enjoyer *models.User, pokeID int64) (mode
 			return fmt.Errorf("withdraw poke: %w", err)
 		}
 
-		if err := event.Dispatch(ctx, events.PokeUpdated{
+		updatedEvt = events.PokeUpdated{
 			ID:          poke.ID,
 			WorkerID:    poke.WorkerID,
 			EnjoyerID:   poke.EnjoyerID,
 			Status:      poke.Status,
 			RespondedAt: poke.RespondedAt,
-		}); err != nil {
-			return fmt.Errorf("dispatch poke withdrawn event: %w", err)
 		}
 
 		return nil
 	})
 	if err != nil {
 		return models.Poke{}, err
+	}
+
+	if err := event.Dispatch(ctx, updatedEvt); err != nil {
+		return poke, fmt.Errorf("dispatch poke updated event: %w", err)
 	}
 	if expired {
 		return poke, ErrPokeExpired
@@ -404,6 +417,7 @@ func AcceptPoke(ctx context.Context, worker *models.User, pokeID int64) (models.
 
 	var poke models.Poke
 	var conv models.Conversation
+	var updatedEvt events.PokeUpdated
 	var expired bool
 
 	err := db.Transaction(ctx, func(ctx context.Context) error {
@@ -440,6 +454,13 @@ func AcceptPoke(ctx context.Context, worker *models.User, pokeID int64) (models.
 				return fmt.Errorf("mark poke expired: %w", err)
 			}
 			expired = true
+			updatedEvt = events.PokeUpdated{
+				ID:          poke.ID,
+				WorkerID:    poke.WorkerID,
+				EnjoyerID:   poke.EnjoyerID,
+				Status:      poke.Status,
+				RespondedAt: poke.RespondedAt,
+			}
 
 			return nil
 		}
@@ -462,21 +483,23 @@ func AcceptPoke(ctx context.Context, worker *models.User, pokeID int64) (models.
 		}
 
 		convID := conv.ID
-		if err := event.Dispatch(ctx, events.PokeUpdated{
+		updatedEvt = events.PokeUpdated{
 			ID:             poke.ID,
 			WorkerID:       poke.WorkerID,
 			EnjoyerID:      poke.EnjoyerID,
 			Status:         poke.Status,
 			ConversationID: &convID,
 			RespondedAt:    poke.RespondedAt,
-		}); err != nil {
-			return fmt.Errorf("dispatch poke accepted event: %w", err)
 		}
 
 		return nil
 	})
 	if err != nil {
 		return models.Poke{}, models.Conversation{}, err
+	}
+
+	if err := event.Dispatch(ctx, updatedEvt); err != nil {
+		return poke, conv, fmt.Errorf("dispatch poke updated event: %w", err)
 	}
 	if expired {
 		return poke, models.Conversation{}, ErrPokeExpired
@@ -491,6 +514,8 @@ func DeclinePoke(ctx context.Context, worker *models.User, pokeID int64) (models
 	}
 
 	var poke models.Poke
+	var updatedEvt events.PokeUpdated
+	var expired bool
 
 	err := db.Transaction(ctx, func(ctx context.Context) error {
 		var err error
@@ -518,6 +543,25 @@ func DeclinePoke(ctx context.Context, worker *models.User, pokeID int64) (models
 		}
 
 		now := date.Now(ctx).UTC()
+		if !poke.ExpiresAt.After(now) {
+			if err := model.Update(ctx, &poke, db.Values{
+				"status":       models.PokeExpired,
+				"responded_at": &now,
+			}); err != nil {
+				return fmt.Errorf("mark poke expired: %w", err)
+			}
+			expired = true
+			updatedEvt = events.PokeUpdated{
+				ID:          poke.ID,
+				WorkerID:    poke.WorkerID,
+				EnjoyerID:   poke.EnjoyerID,
+				Status:      poke.Status,
+				RespondedAt: poke.RespondedAt,
+			}
+
+			return nil
+		}
+
 		if err := model.Update(ctx, &poke, db.Values{
 			"status":       models.PokeDeclined,
 			"responded_at": &now,
@@ -525,20 +569,25 @@ func DeclinePoke(ctx context.Context, worker *models.User, pokeID int64) (models
 			return fmt.Errorf("decline poke: %w", err)
 		}
 
-		if err := event.Dispatch(ctx, events.PokeUpdated{
+		updatedEvt = events.PokeUpdated{
 			ID:          poke.ID,
 			WorkerID:    poke.WorkerID,
 			EnjoyerID:   poke.EnjoyerID,
 			Status:      poke.Status,
 			RespondedAt: poke.RespondedAt,
-		}); err != nil {
-			return fmt.Errorf("dispatch poke declined event: %w", err)
 		}
 
 		return nil
 	})
 	if err != nil {
 		return models.Poke{}, err
+	}
+
+	if err := event.Dispatch(ctx, updatedEvt); err != nil {
+		return poke, fmt.Errorf("dispatch poke updated event: %w", err)
+	}
+	if expired {
+		return poke, ErrPokeExpired
 	}
 
 	return poke, nil

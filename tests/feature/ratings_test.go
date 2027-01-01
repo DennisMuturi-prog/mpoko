@@ -453,3 +453,135 @@ func TestRatingAggregatesAcrossScanWorkerProfileAndPokes(t *testing.T) {
 		AssertProp("pokes.0.rating_average", 4.5).
 		AssertProp("pokes.0.rating_count", 2)
 }
+
+func TestBlockedUsersCannotSubmitRatingsOnCompletedLinkUp(t *testing.T) {
+	client := tests.New(t)
+
+	worker, _ := createSexWorkerFixture(t, client, workerFixtureOptions{
+		displayName: "Asha",
+		verified:    true,
+		withCover:   true,
+		rates:       map[string]int{"short-time": 4000},
+	})
+	enjoyer := client.Create(factories.User.State(factories.SexEnjoyer), func(u *models.User) {
+		u.DisplayName = "Tariq"
+	})
+	shortTime, err := factories.FindServiceBySlug(client.Context(), "short-time")
+	if err != nil {
+		t.Fatalf("find short-time service: %v", err)
+	}
+
+	conv, completed := completedLinkUpFixture(t, client, worker, enjoyer, shortTime.ID)
+
+	// Enjoyer blocks Sex Worker after Link-Up completion.
+	client.ActingAs(&enjoyer).
+		Post("/blocks", url.Values{"blocked_user_id": {fmt.Sprint(worker.ID)}}).
+		AssertRedirect("/scan")
+
+	// Neither blocker nor blocked user can submit a Rating on the previously Completed Link-Up.
+	client.ActingAs(&enjoyer).
+		PostJSON(fmt.Sprintf("/link-ups/%d/ratings", completed.ID), map[string]any{
+			"score":   1,
+			"comment": "Blocked after completion",
+		}).
+		AssertForbidden()
+
+	client.ActingAs(&worker).
+		PostJSON(fmt.Sprintf("/link-ups/%d/ratings", completed.ID), map[string]any{
+			"score":   1,
+			"comment": "Retaliatory rating",
+		}).
+		AssertForbidden()
+
+	if _, err := actions.SubmitRating(client.Context(), &enjoyer, completed.ID, 5, ""); !errors.Is(err, actions.ErrUserBlocked) {
+		t.Fatalf("expected ErrUserBlocked, got %v", err)
+	}
+
+	client.AssertDatabaseCount("ratings", 0)
+
+	// Conversations/Show sets can_rate = false and unratedCompletedLinkUp = nil for both participants.
+	for _, actor := range []*models.User{&enjoyer, &worker} {
+		client.ActingAs(actor).
+			Get(fmt.Sprintf("/conversations/%d", conv.ID)).
+			AssertOK().
+			AssertInertia("Conversations/Show").
+			AssertProp("activeOrLatestLinkUp.can_rate", false).
+			AssertProp("unratedCompletedLinkUp", nil)
+	}
+}
+
+func TestUnratedCompletedLinkUpRemainsRateableAfterNewerDeclinedProposal(t *testing.T) {
+	client := tests.New(t)
+
+	worker, _ := createSexWorkerFixture(t, client, workerFixtureOptions{
+		displayName: "Zahara",
+		verified:    true,
+		withCover:   true,
+		rates:       map[string]int{"short-time": 4000, "1-hour": 7000},
+	})
+	enjoyer := client.Create(factories.User.State(factories.SexEnjoyer), func(u *models.User) {
+		u.DisplayName = "Juma"
+	})
+	shortTime, err := factories.FindServiceBySlug(client.Context(), "short-time")
+	if err != nil {
+		t.Fatalf("find short-time service: %v", err)
+	}
+	oneHour, err := factories.FindServiceBySlug(client.Context(), "1-hour")
+	if err != nil {
+		t.Fatalf("find 1-hour service: %v", err)
+	}
+
+	conv, completed := completedLinkUpFixture(t, client, worker, enjoyer, shortTime.ID)
+
+	// During the 24h grace window, enjoyer proposes a second Link-Up and worker declines it.
+	client.ActingAs(&enjoyer).
+		Post(fmt.Sprintf("/conversations/%d/link-ups", conv.ID), url.Values{
+			"service_id":      {fmt.Sprint(oneHour.ID)},
+			"agreed_rate_kes": {"7000"},
+		}).
+		AssertRedirect(fmt.Sprintf("/conversations/%d", conv.ID))
+
+	secondLinkUp, err := model.Query[models.LinkUp]().
+		WhereEq("conversation_id", conv.ID).
+		OrderByDesc("id").
+		First(client.Context())
+	if err != nil {
+		t.Fatalf("load second link-up: %v", err)
+	}
+
+	client.ActingAs(&worker).
+		Post(fmt.Sprintf("/link-ups/%d/decline", secondLinkUp.ID), nil).
+		AssertRedirect(fmt.Sprintf("/conversations/%d", conv.ID))
+
+	// Conversations/Show displays the latest declined Link-Up as activeOrLatestLinkUp,
+	// while still exposing the unrated Completed Link-Up via unratedCompletedLinkUp!
+	client.ActingAs(&enjoyer).
+		Get(fmt.Sprintf("/conversations/%d", conv.ID)).
+		AssertOK().
+		AssertInertia("Conversations/Show").
+		AssertProp("activeOrLatestLinkUp.id", secondLinkUp.ID).
+		AssertProp("activeOrLatestLinkUp.status", string(models.LinkUpDeclined)).
+		AssertProp("activeOrLatestLinkUp.can_rate", false).
+		AssertProp("unratedCompletedLinkUp.id", completed.ID).
+		AssertProp("unratedCompletedLinkUp.can_rate", true)
+
+	// Enjoyer submits their Rating on the completed Link-Up -> unratedCompletedLinkUp clears for Enjoyer
+	// while remaining available for the Sex Worker.
+	client.ActingAs(&enjoyer).
+		Post(fmt.Sprintf("/link-ups/%d/ratings", completed.ID), url.Values{
+			"score":   {"5"},
+			"comment": {"Great first Link-Up!"},
+		}).
+		AssertRedirect(fmt.Sprintf("/conversations/%d", conv.ID))
+
+	client.ActingAs(&enjoyer).
+		Get(fmt.Sprintf("/conversations/%d", conv.ID)).
+		AssertOK().
+		AssertProp("unratedCompletedLinkUp", nil)
+
+	client.ActingAs(&worker).
+		Get(fmt.Sprintf("/conversations/%d", conv.ID)).
+		AssertOK().
+		AssertProp("unratedCompletedLinkUp.id", completed.ID).
+		AssertProp("unratedCompletedLinkUp.can_rate", true)
+}

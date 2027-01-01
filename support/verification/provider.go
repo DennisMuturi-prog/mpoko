@@ -14,6 +14,7 @@ import (
 type DecisionStatus string
 
 const (
+	DecisionPending     DecisionStatus = "pending"
 	DecisionVerified    DecisionStatus = "verified"
 	DecisionNeedsReview DecisionStatus = "needs_review"
 	DecisionRejected    DecisionStatus = "rejected"

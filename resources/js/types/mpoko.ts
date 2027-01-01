@@ -22,6 +22,8 @@ export interface SharedProps {
     auth: {
         user: AuthUser | null;
     };
+    worker_availability: WorkerAvailability | null;
+    worker_heartbeat_interval_seconds: number;
     flash: FlashMessages;
     [key: string]: unknown;
 }
@@ -193,6 +195,13 @@ export interface AdminVerificationReviewItem {
     decision: VerificationStatus;
     note: string;
     created_at: string;
+}
+
+export interface AdminSuspendedUserItem {
+    id: number;
+    display_name: string;
+    role: UserRole;
+    suspended_at: string;
 }
 
 export interface PokeEligibility {

@@ -5,6 +5,8 @@ import { LinkUpNavigationMap } from '@/components/LinkUpNavigationMap';
 import { SafetyActions } from '@/components/SafetyActions';
 import { AppShell } from '@/layouts/AppShell';
 import { getEcho, readXsrfToken } from '@/lib/echo';
+import { formatKes } from '@/lib/format';
+import { describeGeolocationError, type GeolocationErrorInfo } from '@/lib/geolocation';
 import type {
     ConversationClosedPayload,
     ConversationDetail,
@@ -25,6 +27,7 @@ interface Props {
     conversation: ConversationDetail;
     messages: MessageItem[];
     activeOrLatestLinkUp: LinkUpItem | null;
+    unratedCompletedLinkUp?: LinkUpItem | null;
     activeLinkUpLocation?: LinkUpLocationSnapshot | null;
     linkUps: LinkUpItem[];
     services: LinkUpServiceOption[];
@@ -32,10 +35,7 @@ interface Props {
     graceClosesAt: string | null;
 }
 
-type LocationErrorState = {
-    denied: boolean;
-    message: string;
-} | null;
+type LocationErrorState = GeolocationErrorInfo | null;
 
 const statusBadge: Record<ConversationStatus, { label: string; className: string }> = {
     open: {
@@ -95,27 +95,6 @@ function isLocationShareableStatus(status: LinkUpStatus | undefined): boolean {
     return status === 'confirmed' || status === 'en_route';
 }
 
-function describeGeolocationError(err: GeolocationPositionError): { denied: boolean; message: string } {
-    if (err.code === err.PERMISSION_DENIED) {
-        return {
-            denied: true,
-            message:
-                'Location access was denied by your browser. Enable location permission for Mpoko in your browser settings to stream live GPS, or drop a static meeting-point pin manually below.',
-        };
-    }
-    if (err.code === err.TIMEOUT) {
-        return {
-            denied: false,
-            message: 'Location request timed out. Try again or drop a static meeting-point pin instead.',
-        };
-    }
-
-    return {
-        denied: false,
-        message: 'Could not read your device GPS right now. Try again or drop a static meeting-point pin instead.',
-    };
-}
-
 function formatTime(iso: string): string {
     const date = new Date(iso);
     if (Number.isNaN(date.getTime())) {
@@ -170,6 +149,7 @@ export default function ConversationsShow({
     conversation: initialConversation,
     messages: initialMessages,
     activeOrLatestLinkUp: initialLinkUp,
+    unratedCompletedLinkUp: initialUnratedCompletedLinkUp,
     activeLinkUpLocation: initialActiveLinkUpLocation,
     services,
     hasActiveLinkUp: initialHasActiveLinkUp,
@@ -182,6 +162,7 @@ export default function ConversationsShow({
     const [conversation, setConversation] = useState<ConversationDetail>(initialConversation);
     const [messages, setMessages] = useState<MessageItem[]>(initialMessages);
     const [linkUp, setLinkUp] = useState<LinkUpItem | null>(initialLinkUp);
+    const [unratedCompleted, setUnratedCompleted] = useState<LinkUpItem | null>(initialUnratedCompletedLinkUp ?? null);
     const [activeLocation, setActiveLocation] = useState<LinkUpLocationSnapshot | null>(
         initialActiveLinkUpLocation ?? null,
     );
@@ -243,6 +224,10 @@ export default function ConversationsShow({
     useEffect(() => {
         setLinkUp(initialLinkUp);
     }, [initialLinkUp]);
+
+    useEffect(() => {
+        setUnratedCompleted(initialUnratedCompletedLinkUp ?? null);
+    }, [initialUnratedCompletedLinkUp]);
 
     useEffect(() => {
         setActiveLocation(initialActiveLinkUpLocation ?? null);
@@ -316,6 +301,7 @@ export default function ConversationsShow({
                 setShowManualPinForm(false);
                 setHasActiveLinkUp(false);
                 setGraceClosesAt(null);
+                setUnratedCompleted(null);
                 setLinkUp((current) =>
                     current
                         ? {
@@ -324,6 +310,7 @@ export default function ConversationsShow({
                                   isActiveStatus(current.status) || current.status === 'proposed'
                                       ? 'cancelled'
                                       : current.status,
+                              can_rate: false,
                               location_sharing_active: false,
                               location_sharing_started_at: null,
                           }
@@ -352,6 +339,20 @@ export default function ConversationsShow({
                     can_rate: item.status === 'completed' && preservedMyRating === null,
                 };
             });
+            if (item.status === 'completed') {
+                setUnratedCompleted((current) => {
+                    const preservedMyRating = current && current.id === item.id ? current.my_rating : null;
+                    if (preservedMyRating !== null) {
+                        return null;
+                    }
+
+                    return {
+                        ...item,
+                        my_rating: null,
+                        can_rate: true,
+                    };
+                });
+            }
             const active = isActiveStatus(item.status);
             setHasActiveLinkUp(active);
             setGraceClosesAt(nextGrace);
@@ -396,6 +397,7 @@ export default function ConversationsShow({
             if (payload.reason === 'blocked') {
                 setHasActiveLinkUp(false);
                 setGraceClosesAt(null);
+                setUnratedCompleted(null);
                 setConfirmingClose(false);
                 setShowProposeForm(false);
                 setConversation((current) => ({
@@ -512,6 +514,7 @@ export default function ConversationsShow({
             if (payload.reason === 'blocked') {
                 setHasActiveLinkUp(false);
                 setGraceClosesAt(null);
+                setUnratedCompleted(null);
                 setConversation((current) => ({
                     ...current,
                     status: 'blocked',
@@ -599,13 +602,13 @@ export default function ConversationsShow({
         });
     };
 
-    const handleSubmitRating = (event: FormEvent) => {
+    const handleSubmitRating = (event: FormEvent, targetLinkUpId: number) => {
         event.preventDefault();
-        if (!linkUp || linkUp.status !== 'completed' || linkUp.my_rating !== null || ratingForm.data.score < 1) {
+        if (ratingForm.data.score < 1) {
             return;
         }
 
-        ratingForm.post(`/link-ups/${linkUp.id}/ratings`, {
+        ratingForm.post(`/link-ups/${targetLinkUpId}/ratings`, {
             preserveScroll: true,
             onSuccess: () => {
                 ratingForm.reset();
@@ -629,7 +632,13 @@ export default function ConversationsShow({
     };
 
     const sendEnjoyerLocation = useCallback(
-        async (linkUpId: number, endpoint: 'location' | 'fallback-pin', lat: number, lng: number): Promise<boolean> => {
+        async (
+            linkUpId: number,
+            endpoint: 'location' | 'fallback-pin',
+            lat: number,
+            lng: number,
+            background = false,
+        ): Promise<boolean> => {
             try {
                 const headers: Record<string, string> = {
                     'Content-Type': 'application/json',
@@ -640,25 +649,48 @@ export default function ConversationsShow({
                     headers['X-XSRF-TOKEN'] = xsrf;
                 }
 
+                const body = endpoint === 'location' ? { lat, lng, background } : { lat, lng };
                 const response = await fetch(`/link-ups/${linkUpId}/${endpoint}`, {
                     method: 'PUT',
                     credentials: 'same-origin',
                     headers,
-                    body: JSON.stringify({ lat, lng }),
+                    body: JSON.stringify(body),
                 });
 
                 if (!response.ok) {
                     let message = 'Could not update your Link-Up location. Please try again.';
+                    let errorCode: string | undefined;
                     try {
                         const errBody = (await response.json()) as {
+                            error?: string;
                             message?: string;
                             errors?: Record<string, string[]>;
                         };
+                        errorCode = errBody.error;
                         const firstFieldError = errBody.errors ? Object.values(errBody.errors)[0]?.[0] : undefined;
                         message = firstFieldError ?? errBody.message ?? message;
                     } catch {
                         // Keep fallback message.
                     }
+
+                    if (response.status === 409) {
+                        clearLiveWatch();
+                        setLastLocationSentAt(null);
+                        setLinkUp((current) =>
+                            current && current.id === linkUpId
+                                ? {
+                                      ...current,
+                                      location_sharing_active: false,
+                                      location_sharing_started_at: null,
+                                  }
+                                : current,
+                        );
+
+                        if (background && errorCode === 'location_sharing_not_active') {
+                            return false;
+                        }
+                    }
+
                     setLocationError({ denied: false, message });
                     return false;
                 }
@@ -692,7 +724,7 @@ export default function ConversationsShow({
                 return false;
             }
         },
-        [],
+        [clearLiveWatch],
     );
 
     const handleShareLiveLocation = () => {
@@ -723,6 +755,7 @@ export default function ConversationsShow({
                         'location',
                         position.coords.latitude,
                         position.coords.longitude,
+                        false,
                     );
                     setLocationBusy(null);
                     if (!ok) {
@@ -745,10 +778,11 @@ export default function ConversationsShow({
                                 'location',
                                 watchPos.coords.latitude,
                                 watchPos.coords.longitude,
+                                true,
                             );
                         },
                         (watchErr) => {
-                            const described = describeGeolocationError(watchErr);
+                            const described = describeGeolocationError(watchErr, 'link_up');
                             setLocationError(described);
                             if (described.denied) {
                                 clearLiveWatch();
@@ -761,7 +795,7 @@ export default function ConversationsShow({
             },
             (error) => {
                 setLocationBusy(null);
-                const described = describeGeolocationError(error);
+                const described = describeGeolocationError(error, 'link_up');
                 setLocationError(described);
                 if (described.denied) {
                     setShowManualPinForm(true);
@@ -799,7 +833,7 @@ export default function ConversationsShow({
             },
             (error) => {
                 setLocationBusy(null);
-                const described = describeGeolocationError(error);
+                const described = describeGeolocationError(error, 'link_up');
                 setLocationError(described);
                 setShowManualPinForm(true);
             },
@@ -894,6 +928,15 @@ export default function ConversationsShow({
         activeLocation.active &&
         ((activeLocation.live_lat !== null && activeLocation.live_lng !== null) ||
             (activeLocation.fallback_pin_lat !== null && activeLocation.fallback_pin_lng !== null));
+    const ratingTarget =
+        !isBlocked && linkUp !== null && linkUp.status === 'completed' && linkUp.my_rating === null && linkUp.can_rate
+            ? linkUp
+            : !isBlocked &&
+                unratedCompleted !== null &&
+                unratedCompleted.can_rate &&
+                unratedCompleted.my_rating === null
+              ? unratedCompleted
+              : null;
 
     return (
         <AppShell title={conversation.counterpart.display_name}>
@@ -1037,9 +1080,7 @@ export default function ConversationsShow({
                         <div className="flex flex-wrap items-start justify-between gap-2">
                             <div>
                                 <p className="text-sm font-semibold text-white">{linkUp.service_name}</p>
-                                <p className="text-xs font-medium text-rose-300">
-                                    KES {linkUp.agreed_rate_kes.toLocaleString()}
-                                </p>
+                                <p className="text-xs font-medium text-rose-300">{formatKes(linkUp.agreed_rate_kes)}</p>
                             </div>
                             <span
                                 className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${linkUpStatusBadge[linkUp.status].className}`}
@@ -1393,9 +1434,9 @@ export default function ConversationsShow({
                             </div>
                         )}
 
-                        {linkUp.status === 'completed' && linkUp.my_rating === null && linkUp.can_rate && (
+                        {ratingTarget !== null && ratingTarget.id === linkUp.id && (
                             <form
-                                onSubmit={handleSubmitRating}
+                                onSubmit={(event) => handleSubmitRating(event, ratingTarget.id)}
                                 className="space-y-3 rounded-xl border border-amber-500/30 bg-zinc-900/80 p-3.5"
                             >
                                 <div>
@@ -1482,6 +1523,91 @@ export default function ConversationsShow({
                     </div>
                 )}
 
+                {ratingTarget !== null && ratingTarget.id !== linkUp?.id && (
+                    <form
+                        onSubmit={(event) => handleSubmitRating(event, ratingTarget.id)}
+                        className="space-y-3 rounded-xl border border-amber-500/30 bg-zinc-900/80 p-3.5"
+                    >
+                        <div>
+                            <h3 className="text-xs font-semibold tracking-wide text-amber-200 uppercase">
+                                Rate Your Completed Link-Up
+                            </h3>
+                            <p className="mt-0.5 text-xs text-zinc-400">
+                                Share a Rating for {conversation.counterpart.display_name} ({ratingTarget.service_name}{' '}
+                                · {formatKes(ratingTarget.agreed_rate_kes)}).
+                            </p>
+                        </div>
+
+                        {(ratingFormErrors.rating || pageErrors.rating) && (
+                            <div
+                                role="alert"
+                                className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-200"
+                            >
+                                {ratingFormErrors.rating ?? pageErrors.rating}
+                            </div>
+                        )}
+
+                        <div className="space-y-1.5">
+                            <div className="flex items-center gap-2" role="group" aria-label="Select Rating">
+                                {[1, 2, 3, 4, 5].map((value) => {
+                                    const selected = ratingForm.data.score >= value;
+                                    return (
+                                        <button
+                                            key={value}
+                                            type="button"
+                                            aria-label={`Rate ${value} out of 5`}
+                                            aria-pressed={ratingForm.data.score === value}
+                                            onClick={() => ratingForm.setData('score', value)}
+                                            className={`flex h-9 w-11 items-center justify-center gap-1 rounded-lg border text-xs font-semibold transition ${
+                                                selected
+                                                    ? 'border-amber-400 bg-amber-400/20 text-amber-200'
+                                                    : 'border-zinc-700 bg-zinc-950 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
+                                            }`}
+                                        >
+                                            <span aria-hidden="true">&#9733;</span>
+                                            <span>{value}</span>
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                            {ratingFormErrors.score && (
+                                <p className="text-xs text-rose-300">{ratingFormErrors.score}</p>
+                            )}
+                        </div>
+
+                        <div className="space-y-1">
+                            <div className="flex items-center justify-between">
+                                <label htmlFor="rating-comment" className="text-xs font-medium text-zinc-300">
+                                    Comment (optional)
+                                </label>
+                                <span className="text-[11px] text-zinc-500">{ratingForm.data.comment.length}/500</span>
+                            </div>
+                            <textarea
+                                id="rating-comment"
+                                rows={2}
+                                maxLength={500}
+                                value={ratingForm.data.comment}
+                                onChange={(e) => ratingForm.setData('comment', e.target.value)}
+                                placeholder="Share a brief note about your Link-Up experience..."
+                                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400 focus:outline-none"
+                            />
+                            {ratingFormErrors.comment && (
+                                <p className="text-xs text-rose-300">{ratingFormErrors.comment}</p>
+                            )}
+                        </div>
+
+                        <div className="flex justify-end">
+                            <button
+                                type="submit"
+                                disabled={ratingForm.processing || ratingForm.data.score < 1}
+                                className="rounded-lg bg-amber-400 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                                {ratingForm.processing ? 'Submitting...' : 'Submit Rating'}
+                            </button>
+                        </div>
+                    </form>
+                )}
+
                 {showProposeForm && canProposeLinkUp && (
                     <form
                         onSubmit={handleProposeSubmit}
@@ -1502,9 +1628,7 @@ export default function ConversationsShow({
                                 {services.map((svc) => (
                                     <option key={svc.id} value={svc.id}>
                                         {svc.name}
-                                        {svc.listed_rate_kes
-                                            ? ` (Listed KES ${svc.listed_rate_kes.toLocaleString()})`
-                                            : ''}
+                                        {svc.listed_rate_kes ? ` (Listed ${formatKes(svc.listed_rate_kes)})` : ''}
                                     </option>
                                 ))}
                             </select>

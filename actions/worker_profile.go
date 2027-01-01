@@ -157,6 +157,10 @@ func SyncWorkerServices(ctx context.Context, profile *models.SexWorkerProfile, i
 			return fmt.Errorf("remove disabled worker services: %w", err)
 		}
 
+		if err := enforceOnlineProfileCompletenessInTx(ctx, profile.ID); err != nil {
+			return err
+		}
+
 		return nil
 	})
 }

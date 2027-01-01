@@ -55,7 +55,7 @@ func Store(r *web.Request) *web.Response {
 		switch {
 		case errors.Is(err, actions.ErrLinkUpNotFound):
 			return web.Abort(http.StatusNotFound)
-		case errors.Is(err, actions.ErrForbidden):
+		case errors.Is(err, actions.ErrForbidden), errors.Is(err, actions.ErrUserBlocked):
 			return web.Abort(http.StatusForbidden)
 		case errors.Is(err, actions.ErrLinkUpNotCompleted):
 			return web.Invalid("rating", "Ratings can only be submitted after a completed Link-Up.")

@@ -3,6 +3,7 @@ import { type FormEvent, useState } from 'react';
 
 import { SafetyActions } from '@/components/SafetyActions';
 import { AppShell } from '@/layouts/AppShell';
+import { formatKes } from '@/lib/format';
 import type { DiscoveredWorkerProfile, PokeEligibility, WorkerAvailability } from '@/types/mpoko';
 
 interface Props {
@@ -25,10 +26,6 @@ const availabilityBadge: Record<WorkerAvailability, { label: string; className: 
         className: 'border-rose-500/30 bg-rose-500/10 text-rose-200',
     },
 };
-
-function formatKes(amount: number): string {
-    return `KES ${amount.toLocaleString('en-KE')}`;
-}
 
 function formatRatingDate(iso: string): string {
     const date = new Date(iso);

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/model"
@@ -419,7 +420,7 @@ func TestExpireInactiveWorkersJobFlipsStaleWorkersOffline(t *testing.T) {
 		AssertRedirectToRoute("worker.dashboard")
 
 	// Mark Busy worker with an old timestamp to confirm Busy workers are never expired by inactivity job.
-	oldTime := time.Now().UTC().Add(-2 * time.Hour)
+	oldTime := date.Now(client.Context()).UTC().Add(-2 * time.Hour)
 	if err := model.Update(client.Context(), &busyProfile, db.Values{
 		"availability": models.AvailabilityBusy,
 		"last_seen_at": &oldTime,
@@ -462,7 +463,7 @@ func TestExpireInactiveWorkersJobFlipsStaleWorkersOffline(t *testing.T) {
 
 func TestScanNearbyWorkersFilteringOrderingAndExclusions(t *testing.T) {
 	client := tests.New(t)
-	now := time.Now().UTC()
+	now := date.Now(client.Context()).UTC()
 
 	enjoyer := client.Create(factories.User.State(factories.SexEnjoyer))
 	someWorker, _ := createSexWorkerFixture(t, client, workerFixtureOptions{displayName: "Role Check", verified: true})
@@ -664,7 +665,7 @@ func TestScanNearbyWorkersFilteringOrderingAndExclusions(t *testing.T) {
 
 func TestScanAndWorkerProfileNeverExposeExactGPSOrPrivatePII(t *testing.T) {
 	client := tests.New(t)
-	now := time.Now().UTC()
+	now := date.Now(client.Context()).UTC()
 
 	enjoyer := client.Create(factories.User.State(factories.SexEnjoyer))
 	secretDOB := time.Date(1998, time.April, 17, 0, 0, 0, 0, time.UTC)
@@ -740,7 +741,7 @@ func TestScanAndWorkerProfileNeverExposeExactGPSOrPrivatePII(t *testing.T) {
 
 func TestDiscoveredWorkerProfileViewAndAccessControl(t *testing.T) {
 	client := tests.New(t)
-	now := time.Now().UTC()
+	now := date.Now(client.Context()).UTC()
 
 	enjoyer := client.Create(factories.User.State(factories.SexEnjoyer))
 	otherWorker, _ := createSexWorkerFixture(t, client, workerFixtureOptions{displayName: "Viewer Worker", verified: true})
@@ -795,4 +796,154 @@ func TestDiscoveredWorkerProfileViewAndAccessControl(t *testing.T) {
 		AssertProp("worker.services.0.note", "Westlands and Kilimani outcalls").
 		AssertProp("worker.rating_count", 0).
 		AssertProp("backToScanUrl", "/scan?lat=-1.292100&lng=36.821900&radius_km=15.0")
+}
+
+func TestOnlineSexWorkerFlippedOfflineAndExcludedFromUnfilteredScanWhenProfileIncomplete(t *testing.T) {
+	client := tests.New(t, laraveltest.FakeDisk())
+	now := date.Now(client.Context()).UTC()
+
+	enjoyer := client.Create(factories.User.State(factories.SexEnjoyer))
+	admin := client.Create(factories.User.State(factories.SexEnjoyer, factories.Admin))
+	shortTime, err := factories.FindServiceBySlug(client.Context(), "short-time")
+	if err != nil {
+		t.Fatalf("find short-time service: %v", err)
+	}
+	massage, err := factories.FindServiceBySlug(client.Context(), "massage")
+	if err != nil {
+		t.Fatalf("find massage service: %v", err)
+	}
+
+	// 1. Online Sex Worker deletes their last Gallery photo -> flipped Offline, presence cleared, hidden from unfiltered Scan.
+	photoWorker, photoProfile := createSexWorkerFixture(t, client, workerFixtureOptions{
+		displayName: "Photo Delete Worker",
+		verified:    true,
+		withCover:   true,
+		rates:       map[string]int{"short-time": 3500},
+	})
+	setWorkerOnlineDirect(t, client, &photoProfile, -1.2921, 36.8219, now)
+
+	onlyPhoto, err := model.Query[models.GalleryPhoto]().
+		WhereEq("sex_worker_profile_id", photoProfile.ID).
+		First(client.Context())
+	if err != nil {
+		t.Fatalf("load cover photo: %v", err)
+	}
+
+	client.ActingAs(&enjoyer).
+		Get("/scan?lat=-1.2921&lng=36.8219").
+		AssertOK().
+		AssertPropCount("results", 1)
+
+	client.ActingAs(&photoWorker).
+		Delete(fmt.Sprintf("/worker/gallery/%d", onlyPhoto.ID)).
+		AssertRedirect("/worker/profile")
+
+	client.Refresh(&photoProfile)
+	if photoProfile.Availability != models.AvailabilityOffline {
+		t.Fatalf("availability after deleting last photo = %q, want offline", photoProfile.Availability)
+	}
+	if photoProfile.PresenceLat != nil || photoProfile.PresenceLng != nil || photoProfile.LastSeenAt != nil {
+		t.Fatalf("expected presence cleared after deleting last photo, got lat=%v lng=%v seen=%v",
+			photoProfile.PresenceLat, photoProfile.PresenceLng, photoProfile.LastSeenAt)
+	}
+
+	client.ActingAs(&enjoyer).
+		Get("/scan?lat=-1.2921&lng=36.8219").
+		AssertOK().
+		AssertPropCount("results", 0)
+
+	// 2. Online Sex Worker disables all Services -> flipped Offline, presence cleared, hidden from unfiltered Scan.
+	svcWorker, svcProfile := createSexWorkerFixture(t, client, workerFixtureOptions{
+		displayName: "Service Sync Worker",
+		verified:    true,
+		withCover:   true,
+		rates:       map[string]int{"short-time": 3500},
+	})
+	setWorkerOnlineDirect(t, client, &svcProfile, -1.2921, 36.8219, now)
+
+	client.ActingAs(&enjoyer).
+		Get("/scan?lat=-1.2921&lng=36.8219").
+		AssertOK().
+		AssertPropCount("results", 1)
+
+	client.ActingAs(&svcWorker).
+		PutJSON("/worker/services", map[string]any{
+			"services": []map[string]any{
+				{"service_id": shortTime.ID, "enabled": false, "rate_kes": 0, "note": ""},
+			},
+		}).
+		AssertRedirect("/worker/profile")
+
+	client.Refresh(&svcProfile)
+	if svcProfile.Availability != models.AvailabilityOffline {
+		t.Fatalf("availability after disabling all services = %q, want offline", svcProfile.Availability)
+	}
+	if svcProfile.PresenceLat != nil || svcProfile.PresenceLng != nil || svcProfile.LastSeenAt != nil {
+		t.Fatalf("expected presence cleared after disabling all services")
+	}
+
+	client.ActingAs(&enjoyer).
+		Get("/scan?lat=-1.2921&lng=36.8219").
+		AssertOK().
+		AssertPropCount("results", 0)
+
+	// 3. Admin deactivates the only active Service offered by an Online Sex Worker -> flipped Offline,
+	// while another Online Sex Worker who still has a different active Service stays Online!
+	_, affectedProfile := createSexWorkerFixture(t, client, workerFixtureOptions{
+		displayName: "Only Massage Worker",
+		verified:    true,
+		withCover:   true,
+		rates:       map[string]int{"massage": 5000},
+	})
+	setWorkerOnlineDirect(t, client, &affectedProfile, -1.2921, 36.8219, now)
+
+	stayingUser, stayingProfile := createSexWorkerFixture(t, client, workerFixtureOptions{
+		displayName: "Multi Service Worker",
+		verified:    true,
+		withCover:   true,
+		rates:       map[string]int{"massage": 5000, "short-time": 3000},
+	})
+	setWorkerOnlineDirect(t, client, &stayingProfile, -1.2921, 36.8219, now)
+
+	client.ActingAs(&admin).
+		PatchJSON(fmt.Sprintf("/admin/services/%d", massage.ID), map[string]any{
+			"name":   massage.Name,
+			"active": false,
+		}).
+		AssertRedirect("/admin")
+
+	client.Refresh(&affectedProfile)
+	if affectedProfile.Availability != models.AvailabilityOffline || affectedProfile.PresenceLat != nil || affectedProfile.PresenceLng != nil || affectedProfile.LastSeenAt != nil {
+		t.Fatalf("expected worker with only deactivated service to be flipped offline with cleared presence, got %+v", affectedProfile)
+	}
+
+	client.Refresh(&stayingProfile)
+	if stayingProfile.Availability != models.AvailabilityOnline {
+		t.Fatalf("expected worker with another active service to remain online, got %q", stayingProfile.Availability)
+	}
+
+	// 4. Defense-in-depth: even if an Online row in DB lacks a cover photo or active Service,
+	// unfiltered Scan excludes them while still returning complete Online Sex Workers.
+	_, noCoverOnline := createSexWorkerFixture(t, client, workerFixtureOptions{
+		displayName: "No Cover DB Online",
+		verified:    true,
+		withCover:   false,
+		rates:       map[string]int{"short-time": 3000},
+	})
+	setWorkerOnlineDirect(t, client, &noCoverOnline, -1.2921, 36.8219, now)
+
+	_, noServiceOnline := createSexWorkerFixture(t, client, workerFixtureOptions{
+		displayName: "No Service DB Online",
+		verified:    true,
+		withCover:   true,
+	})
+	setWorkerOnlineDirect(t, client, &noServiceOnline, -1.2921, 36.8219, now)
+
+	scanRes := client.ActingAs(&enjoyer).
+		Get("/scan?lat=-1.2921&lng=36.8219").
+		AssertOK().
+		AssertInertia("Enjoyer/Scan").
+		AssertPropCount("results", 1).
+		AssertProp("results.0.worker_id", stayingUser.ID)
+	_ = scanRes
 }

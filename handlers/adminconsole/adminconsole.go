@@ -55,6 +55,13 @@ type AdminVerificationReviewItem struct {
 	CreatedAt           time.Time                 `json:"created_at"`
 }
 
+type AdminSuspendedUserItem struct {
+	ID          int64           `json:"id"`
+	DisplayName string          `json:"display_name"`
+	Role        models.UserRole `json:"role"`
+	SuspendedAt time.Time       `json:"suspended_at"`
+}
+
 type reportRow struct {
 	ID                    int64               `db:"id"`
 	ReporterID            int64               `db:"reporter_id"`
@@ -97,6 +104,13 @@ type verificationReviewRow struct {
 	Decision            models.VerificationStatus `db:"decision"`
 	Note                string                    `db:"note"`
 	CreatedAt           time.Time                 `db:"created_at"`
+}
+
+type suspendedUserRow struct {
+	ID          int64           `db:"id"`
+	DisplayName string          `db:"display_name"`
+	Role        models.UserRole `db:"role"`
+	SuspendedAt time.Time       `db:"suspended_at"`
 }
 
 func Index(r *web.Request) *web.Response {
@@ -171,6 +185,26 @@ func Index(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	suspendedRows, err := db.Table("users").
+		Select("id", "display_name", "role", "suspended_at").
+		WhereNotNull("suspended_at").
+		OrderByDesc("suspended_at").
+		OrderByDesc("id").
+		Get[suspendedUserRow](r)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	suspendedUsers := make([]AdminSuspendedUserItem, 0, len(suspendedRows))
+	for _, row := range suspendedRows {
+		suspendedUsers = append(suspendedUsers, AdminSuspendedUserItem{
+			ID:          row.ID,
+			DisplayName: row.DisplayName,
+			Role:        row.Role,
+			SuspendedAt: row.SuspendedAt,
+		})
+	}
+
 	now := date.Now(r).UTC()
 	pendingVerifications := make([]AdminPendingVerificationItem, 0, len(pendingRows))
 	for _, row := range pendingRows {
@@ -210,6 +244,7 @@ func Index(r *web.Request) *web.Response {
 	return inertia.Render("Admin/Console", inertia.Props{
 		"openReports":               mapReportItems(openReportRows),
 		"recentHandledReports":      mapReportItems(handledReportRows),
+		"suspendedUsers":            suspendedUsers,
 		"pendingVerifications":      pendingVerifications,
 		"recentVerificationReviews": recentVerificationReviews,
 		"services":                  services,

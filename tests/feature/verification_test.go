@@ -423,3 +423,77 @@ func TestLocalFakeVerificationPageFlow(t *testing.T) {
 		AssertProp("profile.verification_status", string(models.VerificationVerified)).
 		AssertProp("profile.verified_birth_year", 2001)
 }
+
+func TestDiditNonTerminalExpiredAbandonedAndOversizedWebhook(t *testing.T) {
+	client := tests.New(t, laraveltest.Env(map[string]string{
+		"VERIFICATION_PROVIDER": "didit",
+		"DIDIT_API_KEY":         "test-api-key",
+		"DIDIT_WEBHOOK_SECRET":  "test-wh-secret",
+		"DIDIT_WORKFLOW_ID":     "wf-18plus",
+		"DIDIT_BASE_URL":        "https://verification.didit.me",
+	}))
+	httpclienttest.New(client).Respond(
+		"verification.didit.me/v2/session/",
+		httpclienttest.JSON(map[string]any{
+			"session_id": "didit-retry-200",
+			"url":        "https://verify.didit.me/session/didit-retry-200",
+		}),
+	)
+
+	worker := client.Create(factories.User.State(factories.SexWorker))
+	ref := "didit-session-initial"
+	profile := client.Create(factories.SexWorkerProfile.For(worker), func(p *models.SexWorkerProfile) {
+		p.VerificationStatus = models.VerificationPending
+		p.VerificationProviderRef = &ref
+	})
+
+	sendDiditWebhook := func(rawBody []byte) *webtest.Response {
+		t.Helper()
+		mac := hmac.New(sha256.New, []byte("test-wh-secret"))
+		mac.Write(rawBody)
+		sig := hex.EncodeToString(mac.Sum(nil))
+
+		req := httptest.NewRequest(http.MethodPost, "/webhooks/verification", bytes.NewReader(rawBody))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(verification.DiditSignatureHeader, sig)
+		return client.Do(req)
+	}
+
+	// 1. Oversized webhook body (> 1 MiB) is rejected with 413 Request Entity Too Large.
+	oversizedBody := append([]byte(`{"session_id":"didit-session-initial","pad":"`), bytes.Repeat([]byte("a"), (1<<20)+16)...)
+	oversizedBody = append(oversizedBody, []byte(`"}`)...)
+	oversizedReq := httptest.NewRequest(http.MethodPost, "/webhooks/verification", bytes.NewReader(oversizedBody))
+	oversizedReq.Header.Set("Content-Type", "application/json")
+	client.Do(oversizedReq).AssertStatus(http.StatusRequestEntityTooLarge)
+
+	// 2. Non-terminal "In Progress" webhook returns 200 OK as a clean no-op leaving profile Pending.
+	sendDiditWebhook([]byte(`{"session_id":"didit-session-initial","status":"In Progress"}`)).
+		AssertOK().
+		AssertJSONPath("ok", true).
+		AssertJSONPath("status", "pending")
+
+	client.Refresh(&profile)
+	if profile.VerificationStatus != models.VerificationPending {
+		t.Fatalf("status after In Progress = %q, want pending", profile.VerificationStatus)
+	}
+
+	// 3. "Expired" webhook transitions Pending -> Rejected (retryable, not underage-locked) so Sex Worker can retry.
+	sendDiditWebhook([]byte(`{"session_id":"didit-session-initial","status":"Expired"}`)).
+		AssertOK().
+		AssertJSONPath("ok", true).
+		AssertJSONPath("status", "rejected")
+
+	client.Refresh(&profile)
+	if profile.VerificationStatus != models.VerificationRejected || profile.VerificationLockedUnderage {
+		t.Fatalf("profile after Expired = (status=%q, locked=%v), want (rejected, false)",
+			profile.VerificationStatus, profile.VerificationLockedUnderage)
+	}
+
+	// Sex Worker can start a fresh Verification session after expiry!
+	client.ActingAs(&worker).
+		WithHeader("X-Inertia", "true").
+		WithoutRedirects().
+		Post("/worker/verification", nil).
+		AssertConflict().
+		AssertHeader("X-Inertia-Location", "https://verify.didit.me/session/didit-retry-200")
+}

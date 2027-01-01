@@ -2,6 +2,7 @@ import { router } from '@inertiajs/react';
 import type * as Leaflet from 'leaflet';
 import { useEffect, useRef } from 'react';
 
+import { formatKes } from '@/lib/format';
 import type { ScanResultCard } from '@/types/mpoko';
 
 interface FuzzyScanMapProps {
@@ -19,10 +20,6 @@ function escapeHtml(text: string): string {
         .replaceAll('>', '&gt;')
         .replaceAll('"', '&quot;')
         .replaceAll("'", '&#39;');
-}
-
-function formatKes(amount: number): string {
-    return `KES ${amount.toLocaleString('en-KE')}`;
 }
 
 export function FuzzyScanMap({ centerLat, centerLng, radiusKm, results, profileQueryString }: FuzzyScanMapProps) {

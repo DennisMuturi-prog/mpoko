@@ -5,6 +5,7 @@ import { AppShell } from '@/layouts/AppShell';
 import type {
     AdminPendingVerificationItem,
     AdminReportItem,
+    AdminSuspendedUserItem,
     AdminVerificationReviewItem,
     ReportReason,
     Service,
@@ -15,6 +16,7 @@ import type {
 interface Props {
     openReports: AdminReportItem[];
     recentHandledReports: AdminReportItem[];
+    suspendedUsers: AdminSuspendedUserItem[];
     pendingVerifications: AdminPendingVerificationItem[];
     recentVerificationReviews: AdminVerificationReviewItem[];
     services: Service[];
@@ -368,12 +370,53 @@ function PendingVerificationCard({ item }: { item: AdminPendingVerificationItem 
     );
 }
 
+function SuspendedAccountRow({ account }: { account: AdminSuspendedUserItem }) {
+    const [busy, setBusy] = useState(false);
+
+    function handleUnsuspend() {
+        router.delete(`/admin/users/${account.id}/suspension`, {
+            preserveScroll: true,
+            onStart: () => setBusy(true),
+            onFinish: () => setBusy(false),
+        });
+    }
+
+    return (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4">
+            <div className="space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-semibold text-white">{account.display_name}</span>
+                    <span className="rounded-full border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-300">
+                        {roleLabel(account.role)}
+                    </span>
+                    <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-200">
+                        Suspended
+                    </span>
+                </div>
+                <p className="text-xs text-zinc-400">
+                    User #{account.id} · Suspended {formatTimestamp(account.suspended_at)}
+                </p>
+            </div>
+            <button
+                type="button"
+                disabled={busy}
+                onClick={handleUnsuspend}
+                className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/20 disabled:opacity-50"
+            >
+                {busy ? 'Unsuspending...' : 'Unsuspend'}
+            </button>
+        </div>
+    );
+}
+
 function ServiceCatalogRow({ service }: { service: Service }) {
     const [name, setName] = useState(service.name);
     const [busy, setBusy] = useState(false);
+    const [error, setError] = useState<string | null>(null);
 
     function handleRename(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
+        setError(null);
         router.patch(
             `/admin/services/${service.id}`,
             {
@@ -383,72 +426,89 @@ function ServiceCatalogRow({ service }: { service: Service }) {
             {
                 preserveScroll: true,
                 onStart: () => setBusy(true),
+                onError: (errors) => setError(errors.name ?? errors.active ?? 'Could not update Service.'),
+                onSuccess: () => setError(null),
                 onFinish: () => setBusy(false),
             },
         );
     }
 
     function toggleActive() {
+        setError(null);
         router.patch(
             `/admin/services/${service.id}`,
             {
-                name,
+                name: service.name,
                 active: !service.active,
             },
             {
                 preserveScroll: true,
                 onStart: () => setBusy(true),
+                onError: (errors) => setError(errors.name ?? errors.active ?? 'Could not update Service.'),
+                onSuccess: () => setError(null),
                 onFinish: () => setBusy(false),
             },
         );
     }
 
     return (
-        <div className="flex flex-col gap-3 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4 sm:flex-row sm:items-center sm:justify-between">
-            <form onSubmit={handleRename} className="flex flex-1 flex-wrap items-center gap-2">
-                <input
-                    type="text"
-                    value={name}
-                    maxLength={80}
-                    onChange={(event) => setName(event.target.value)}
-                    aria-label={`Service name for ${service.name}`}
-                    className="min-w-44 flex-1 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white focus:border-rose-500 focus:outline-none"
-                />
-                <button
-                    type="submit"
-                    disabled={busy}
-                    className="rounded-xl border border-zinc-700 bg-zinc-800 px-3 py-2 text-xs font-semibold text-zinc-100 transition hover:bg-zinc-700 disabled:opacity-50"
-                >
-                    Save Name
-                </button>
-            </form>
+        <div className="space-y-2 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <form onSubmit={handleRename} className="flex flex-1 flex-wrap items-center gap-2">
+                    <input
+                        type="text"
+                        value={name}
+                        maxLength={80}
+                        onChange={(event) => {
+                            setName(event.target.value);
+                            if (error) {
+                                setError(null);
+                            }
+                        }}
+                        aria-label={`Service name for ${service.name}`}
+                        className="min-w-44 flex-1 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white focus:border-rose-500 focus:outline-none"
+                    />
+                    <button
+                        type="submit"
+                        disabled={busy}
+                        className="rounded-xl border border-zinc-700 bg-zinc-800 px-3 py-2 text-xs font-semibold text-zinc-100 transition hover:bg-zinc-700 disabled:opacity-50"
+                    >
+                        Save Name
+                    </button>
+                </form>
 
-            <div className="flex items-center justify-between gap-3 sm:justify-end">
-                <div className="flex items-center gap-2">
-                    <span className="font-mono text-xs text-zinc-500">{service.slug}</span>
-                    <span
-                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+                <div className="flex items-center justify-between gap-3 sm:justify-end">
+                    <div className="flex items-center gap-2">
+                        <span className="font-mono text-xs text-zinc-500">{service.slug}</span>
+                        <span
+                            className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+                                service.active
+                                    ? 'border border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                                    : 'border border-zinc-700 bg-zinc-800 text-zinc-400'
+                            }`}
+                        >
+                            {service.active ? 'Active' : 'Inactive'}
+                        </span>
+                    </div>
+                    <button
+                        type="button"
+                        disabled={busy}
+                        onClick={toggleActive}
+                        className={`rounded-xl border px-3 py-2 text-xs font-semibold transition disabled:opacity-50 ${
                             service.active
-                                ? 'border border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
-                                : 'border border-zinc-700 bg-zinc-800 text-zinc-400'
+                                ? 'border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20'
+                                : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20'
                         }`}
                     >
-                        {service.active ? 'Active' : 'Inactive'}
-                    </span>
+                        {service.active ? 'Deactivate' : 'Activate'}
+                    </button>
                 </div>
-                <button
-                    type="button"
-                    disabled={busy}
-                    onClick={toggleActive}
-                    className={`rounded-xl border px-3 py-2 text-xs font-semibold transition disabled:opacity-50 ${
-                        service.active
-                            ? 'border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20'
-                            : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20'
-                    }`}
-                >
-                    {service.active ? 'Deactivate' : 'Activate'}
-                </button>
             </div>
+            {error && (
+                <p role="alert" className="text-xs text-rose-400">
+                    {error}
+                </p>
+            )}
         </div>
     );
 }
@@ -456,6 +516,7 @@ function ServiceCatalogRow({ service }: { service: Service }) {
 export default function Console({
     openReports,
     recentHandledReports,
+    suspendedUsers,
     pendingVerifications,
     recentVerificationReviews,
     services,
@@ -564,6 +625,23 @@ export default function Console({
                                             report={report}
                                             currentAdminId={currentAdminId}
                                         />
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+
+                        <div className="space-y-3">
+                            <h2 className="text-sm font-semibold text-white">
+                                Suspended Accounts ({suspendedUsers.length})
+                            </h2>
+                            {suspendedUsers.length === 0 ? (
+                                <p className="rounded-2xl border border-zinc-800/80 bg-zinc-900/30 p-4 text-center text-xs text-zinc-500">
+                                    No accounts are currently suspended.
+                                </p>
+                            ) : (
+                                <div className="space-y-2.5">
+                                    {suspendedUsers.map((account) => (
+                                        <SuspendedAccountRow key={account.id} account={account} />
                                     ))}
                                 </div>
                             )}

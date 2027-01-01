@@ -40,6 +40,7 @@ func SendMessage(ctx context.Context, sender *models.User, conversationID int64,
 	}
 
 	var msg models.Message
+	var sentEvt events.MessageSent
 	err := db.Transaction(ctx, func(ctx context.Context) error {
 		conv, err := model.Find[models.Conversation](ctx, conversationID)
 		if err != nil {
@@ -80,21 +81,23 @@ func SendMessage(ctx context.Context, sender *models.User, conversationID int64,
 			return fmt.Errorf("touch conversation timestamp: %w", err)
 		}
 
-		if err := event.Dispatch(ctx, events.MessageSent{
+		sentEvt = events.MessageSent{
 			ID:                msg.ID,
 			ConversationID:    conv.ID,
 			SenderID:          sender.ID,
 			SenderDisplayName: sender.DisplayName,
 			Body:              msg.Body,
 			CreatedAt:         msg.CreatedAt,
-		}); err != nil {
-			return fmt.Errorf("dispatch message sent event: %w", err)
 		}
 
 		return nil
 	})
 	if err != nil {
 		return models.Message{}, err
+	}
+
+	if err := event.Dispatch(ctx, sentEvt); err != nil {
+		return msg, fmt.Errorf("dispatch message sent event: %w", err)
 	}
 
 	return msg, nil

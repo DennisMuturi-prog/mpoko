@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 
+	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/model"
 	"go.laravel.com/storage"
@@ -44,6 +45,25 @@ func Show(r *web.Request) *web.Response {
 
 	viewer := models.CurrentUser(r)
 	if viewer.ID != profile.UserID {
+		if viewer.Age(date.Now(r).UTC()) < 18 {
+			return web.Abort(http.StatusForbidden)
+		}
+
+		owner, err := model.Find[models.User](r, profile.UserID)
+		if err != nil {
+			if db.IsNotFound(err) {
+				return web.Abort(http.StatusNotFound)
+			}
+
+			return web.Fail(err)
+		}
+
+		if owner.IsSuspended() ||
+			profile.VerificationStatus != models.VerificationVerified ||
+			profile.VerificationLockedUnderage {
+			return web.Abort(http.StatusNotFound)
+		}
+
 		blocked, err := actions.IsBlockedBetween(r, viewer.ID, profile.UserID)
 		if err != nil {
 			return web.Fail(err)

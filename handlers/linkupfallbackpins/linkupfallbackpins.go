@@ -43,6 +43,12 @@ func Update(r *web.Request) *web.Response {
 			return web.Abort(http.StatusNotFound)
 		case errors.Is(err, actions.ErrLinkUpForbidden):
 			return web.Abort(http.StatusForbidden)
+		case errors.Is(err, actions.ErrLocationSharingExpired):
+			return web.JSON(map[string]any{
+				"ok":      false,
+				"error":   "location_sharing_expired",
+				"message": "Live location sharing automatically expired after 2 hours.",
+			}).WithStatus(http.StatusConflict)
 		case errors.Is(err, actions.ErrLocationSharingUnavailable):
 			return web.Invalid("location", "A static meeting-point pin is only available while a Link-Up is Confirmed or En Route.")
 		case errors.Is(err, actions.ErrInvalidCoordinates):

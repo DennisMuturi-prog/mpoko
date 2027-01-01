@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -536,17 +537,12 @@ func MarkLinkUpArrived(ctx context.Context, actor *models.User, linkUpID int64) 
 
 		hadLocation := hasEphemeralLocation(linkUp)
 		now := date.Now(ctx).UTC()
-		if err := model.Update(ctx, &linkUp, db.Values{
-			"status":                      models.LinkUpArrived,
-			"arrived_at":                  &now,
-			"location_sharing_active":     false,
-			"location_sharing_started_at": nil,
-			"live_lat":                    nil,
-			"live_lng":                    nil,
-			"live_updated_at":             nil,
-			"fallback_pin_lat":            nil,
-			"fallback_pin_lng":            nil,
-		}); err != nil {
+		updates := db.Values{
+			"status":     models.LinkUpArrived,
+			"arrived_at": &now,
+		}
+		maps.Copy(updates, clearEphemeralLocationFields())
+		if err := model.Update(ctx, &linkUp, updates); err != nil {
 			return fmt.Errorf("mark link-up arrived: %w", err)
 		}
 
@@ -654,19 +650,14 @@ func CancelLinkUp(ctx context.Context, actor *models.User, linkUpID int64) (mode
 		cancelledWhileEnRoute := linkUp.Status == models.LinkUpEnRoute && actor.ID == linkUp.EnjoyerID
 		actorID := actor.ID
 
-		if err := model.Update(ctx, &linkUp, db.Values{
-			"status":                      models.LinkUpCancelled,
-			"cancelled_at":                &now,
-			"cancelled_by_id":             &actorID,
-			"cancelled_while_en_route":    cancelledWhileEnRoute,
-			"location_sharing_active":     false,
-			"location_sharing_started_at": nil,
-			"live_lat":                    nil,
-			"live_lng":                    nil,
-			"live_updated_at":             nil,
-			"fallback_pin_lat":            nil,
-			"fallback_pin_lng":            nil,
-		}); err != nil {
+		updates := db.Values{
+			"status":                   models.LinkUpCancelled,
+			"cancelled_at":             &now,
+			"cancelled_by_id":          &actorID,
+			"cancelled_while_en_route": cancelledWhileEnRoute,
+		}
+		maps.Copy(updates, clearEphemeralLocationFields())
+		if err := model.Update(ctx, &linkUp, updates); err != nil {
 			return fmt.Errorf("cancel link-up: %w", err)
 		}
 
@@ -858,17 +849,12 @@ func CloseGraceConversations(ctx context.Context) (int64, error) {
 func completeLinkUpInTx(ctx context.Context, linkUp *models.LinkUp, now time.Time) (events.LinkUpUpdated, error) {
 	graceClosesAt := now.Add(ConversationGraceDuration)
 
-	if err := model.Update(ctx, linkUp, db.Values{
-		"status":                      models.LinkUpCompleted,
-		"completed_at":                &now,
-		"location_sharing_active":     false,
-		"location_sharing_started_at": nil,
-		"live_lat":                    nil,
-		"live_lng":                    nil,
-		"live_updated_at":             nil,
-		"fallback_pin_lat":            nil,
-		"fallback_pin_lng":            nil,
-	}); err != nil {
+	updates := db.Values{
+		"status":       models.LinkUpCompleted,
+		"completed_at": &now,
+	}
+	maps.Copy(updates, clearEphemeralLocationFields())
+	if err := model.Update(ctx, linkUp, updates); err != nil {
 		return events.LinkUpUpdated{}, fmt.Errorf("complete link-up: %w", err)
 	}
 

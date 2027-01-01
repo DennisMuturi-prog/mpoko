@@ -131,7 +131,7 @@ func (p *DiditProvider) ParseWebhook(ctx context.Context, rawBody []byte, header
 		rawStatus = strings.TrimSpace(payload.Decision.Status)
 	}
 
-	status, ok := mapDiditStatus(rawStatus)
+	status, defaultReason, ok := mapDiditStatus(rawStatus)
 	if !ok {
 		return WebhookDecision{}, fmt.Errorf("%w: unsupported status %q", ErrInvalidPayload, rawStatus)
 	}
@@ -139,7 +139,11 @@ func (p *DiditProvider) ParseWebhook(ctx context.Context, rawBody []byte, header
 	decision := WebhookDecision{
 		ProviderRef: ref,
 		Status:      status,
-		Reason:      cmp.Or(strings.TrimSpace(payload.DeclineReason), strings.TrimSpace(payload.Reason)),
+		Reason:      cmp.Or(strings.TrimSpace(payload.DeclineReason), strings.TrimSpace(payload.Reason), defaultReason),
+	}
+
+	if status == DecisionPending {
+		return decision, nil
 	}
 
 	if isUnderageReason(decision.Reason) {
@@ -184,16 +188,20 @@ func (p *DiditProvider) ParseWebhook(ctx context.Context, rawBody []byte, header
 	return decision, nil
 }
 
-func mapDiditStatus(raw string) (DecisionStatus, bool) {
+func mapDiditStatus(raw string) (DecisionStatus, string, bool) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "not started", "in progress":
+		return DecisionPending, "", true
 	case "approved":
-		return DecisionVerified, true
+		return DecisionVerified, "", true
 	case "in review":
-		return DecisionNeedsReview, true
+		return DecisionNeedsReview, "", true
 	case "declined":
-		return DecisionRejected, true
+		return DecisionRejected, "", true
+	case "expired", "abandoned":
+		return DecisionRejected, "session_expired", true
 	default:
-		return "", false
+		return "", "", false
 	}
 }
 

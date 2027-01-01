@@ -200,27 +200,25 @@ func Index(r *web.Request) *web.Response {
 			convIDs = append(convIDs, row.ID)
 		}
 
-		msgRows, err := db.Table("messages as m").
-			Join("users as u", "u.id", "=", "m.sender_id").
-			Select(
-				"m.id as id",
-				"m.conversation_id as conversation_id",
-				"m.sender_id as sender_id",
-				"u.display_name as sender_display_name",
-				"m.body as body",
-				"m.created_at as created_at",
-			).
-			WhereIn("m.conversation_id", convIDs).
-			OrderByDesc("m.id").
-			Get[messageRow](r)
+		msgRows, err := db.Select[messageRow](r, `
+			select distinct on (m.conversation_id)
+				m.id as id,
+				m.conversation_id as conversation_id,
+				m.sender_id as sender_id,
+				u.display_name as sender_display_name,
+				m.body as body,
+				m.created_at as created_at
+			from messages as m
+			join users as u on u.id = m.sender_id
+			where m.conversation_id in (?)
+			order by m.conversation_id asc, m.id desc
+		`, db.In(convIDs))
 		if err != nil {
 			return web.Fail(err)
 		}
 
 		for _, msg := range msgRows {
-			if _, exists := lastMessages[msg.ConversationID]; !exists {
-				lastMessages[msg.ConversationID] = msg
-			}
+			lastMessages[msg.ConversationID] = msg
 		}
 	}
 
@@ -397,8 +395,15 @@ func Show(r *web.Request) *web.Response {
 		}
 	}
 
+	blockedBetween, err := actions.IsBlockedBetween(r, conv.WorkerID, conv.EnjoyerID)
+	if err != nil {
+		return web.Fail(err)
+	}
+	isBlocked := conv.Status == models.ConversationBlocked || blockedBetween
+
 	linkUps := make([]LinkUpItem, 0, len(linkUpRows))
 	var activeOrLatestLinkUp *LinkUpItem
+	var unratedCompletedLinkUp *LinkUpItem
 	var hasActiveLinkUp bool
 	for _, row := range linkUpRows {
 		var myRating *MyRatingSummary
@@ -406,7 +411,7 @@ func Show(r *web.Request) *web.Response {
 			copyRating := existing
 			myRating = &copyRating
 		}
-		canRate := row.Status == models.LinkUpCompleted && myRating == nil
+		canRate := !isBlocked && row.Status == models.LinkUpCompleted && myRating == nil
 
 		item := LinkUpItem{
 			ID:                       row.ID,
@@ -434,6 +439,11 @@ func Show(r *web.Request) *web.Response {
 			UpdatedAt:                row.UpdatedAt,
 		}
 		linkUps = append(linkUps, item)
+
+		if unratedCompletedLinkUp == nil && canRate {
+			copyItem := item
+			unratedCompletedLinkUp = &copyItem
+		}
 
 		if item.Status == models.LinkUpConfirmed || item.Status == models.LinkUpEnRoute || item.Status == models.LinkUpArrived {
 			hasActiveLinkUp = true
@@ -523,12 +533,13 @@ func Show(r *web.Request) *web.Response {
 				CreatedAt:   pokeCtx.CreatedAt,
 			},
 		},
-		"messages":             messages,
-		"activeOrLatestLinkUp": activeOrLatestLinkUp,
-		"activeLinkUpLocation": activeLinkUpLocation,
-		"linkUps":              linkUps,
-		"services":             serviceOptions,
-		"hasActiveLinkUp":      hasActiveLinkUp,
-		"graceClosesAt":        conv.GraceClosesAt,
+		"messages":               messages,
+		"activeOrLatestLinkUp":   activeOrLatestLinkUp,
+		"unratedCompletedLinkUp": unratedCompletedLinkUp,
+		"activeLinkUpLocation":   activeLinkUpLocation,
+		"linkUps":                linkUps,
+		"services":               serviceOptions,
+		"hasActiveLinkUp":        hasActiveLinkUp,
+		"graceClosesAt":          conv.GraceClosesAt,
 	})
 }

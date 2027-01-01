@@ -333,6 +333,50 @@ func TestEnjoyerWithdrawPokeAndExpiryJob(t *testing.T) {
 	if newerPoke.Status != models.PokeExpired {
 		t.Fatalf("newerPoke after late accept status=%q, want expired", newerPoke.Status)
 	}
+
+	// Verify declining an expired Poke (before cleanup job runs) marks it expired,
+	// broadcasts PokeUpdated{expired}, returns 422, and does NOT trigger a 24-hour decline cooldown.
+	client.ActingAs(&enjoyerB).
+		Post(fmt.Sprintf("/workers/%d/pokes", worker.ID), url.Values{"note": {"Will expire before decline"}}).
+		AssertRedirect("/pokes")
+
+	expiringPoke, err := model.Query[models.Poke]().
+		WhereEq("enjoyer_id", enjoyerB.ID).
+		WhereEq("status", models.PokePending).
+		OrderByDesc("id").
+		First(client.Context())
+	if err != nil {
+		t.Fatalf("load expiring poke: %v", err)
+	}
+
+	client.Travel(31 * time.Minute)
+	client.ActingAs(&worker).
+		PostJSON(fmt.Sprintf("/worker/pokes/%d/decline", expiringPoke.ID), nil).
+		AssertUnprocessable().
+		AssertInvalid("poke")
+
+	client.Refresh(&expiringPoke)
+	if expiringPoke.Status != models.PokeExpired || expiringPoke.RespondedAt == nil {
+		t.Fatalf("expiringPoke after late decline status=%q responded_at=%v, want expired with responded_at", expiringPoke.Status, expiringPoke.RespondedAt)
+	}
+
+	broadcasts.AssertBroadcasted(func(e events.PokeUpdated, b broadcasttest.Broadcast) bool {
+		return !b.Queued &&
+			e.ID == expiringPoke.ID &&
+			e.Status == models.PokeExpired &&
+			slices.Contains(b.Channels, broadcast.Private(fmt.Sprintf("users.%d", worker.ID))) &&
+			slices.Contains(b.Channels, broadcast.Private(fmt.Sprintf("users.%d", enjoyerB.ID)))
+	})
+
+	// Enjoyer B is NOT in decline cooldown and can immediately send a fresh Poke.
+	client.ActingAs(&enjoyerB).
+		Get(fmt.Sprintf("/workers/%d", worker.ID)).
+		AssertOK().
+		AssertProp("pokeEligibility.can_poke", true)
+
+	client.ActingAs(&enjoyerB).
+		Post(fmt.Sprintf("/workers/%d/pokes", worker.ID), url.Values{"note": {"Fresh poke after expired decline"}}).
+		AssertRedirect("/pokes")
 }
 
 func TestManualOfflineBlocksNewPokesButAllowsPendingResponsesAndOpenConversations(t *testing.T) {

@@ -80,6 +80,14 @@ func SubmitRating(
 		return nil, ErrForbidden
 	}
 
+	blocked, err := IsBlockedBetween(ctx, linkUp.WorkerID, linkUp.EnjoyerID)
+	if err != nil {
+		return nil, err
+	}
+	if blocked {
+		return nil, ErrUserBlocked
+	}
+
 	if linkUp.Status != models.LinkUpCompleted {
 		return nil, ErrLinkUpNotCompleted
 	}

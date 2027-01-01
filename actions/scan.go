@@ -228,23 +228,26 @@ func ScanNearbyWorkers(ctx context.Context, params ScanParams) ([]ScanResultCard
 		inner = inner.WhereBetween("p.presence_lng", minLng, maxLng)
 	}
 
-	if params.ServiceID != nil || params.MaxRateKES != nil {
-		svcSub := db.Table("worker_services as ws").
-			Join("services as s", "s.id", "=", "ws.service_id").
-			WhereColumn("ws.sex_worker_profile_id", "=", "p.id").
-			WhereEq("ws.active", true).
-			WhereGt("ws.rate_kes", 0).
-			WhereEq("s.active", true)
+	coverSub := db.Table("gallery_photos as gp").
+		WhereColumn("gp.sex_worker_profile_id", "=", "p.id").
+		WhereEq("gp.is_cover", true)
+	inner = inner.WhereExists(coverSub)
 
-		if params.ServiceID != nil {
-			svcSub = svcSub.WhereEq("ws.service_id", *params.ServiceID)
-		}
-		if params.MaxRateKES != nil {
-			svcSub = svcSub.WhereLe("ws.rate_kes", *params.MaxRateKES)
-		}
+	svcSub := db.Table("worker_services as ws").
+		Join("services as s", "s.id", "=", "ws.service_id").
+		WhereColumn("ws.sex_worker_profile_id", "=", "p.id").
+		WhereEq("ws.active", true).
+		WhereGt("ws.rate_kes", 0).
+		WhereEq("s.active", true)
 
-		inner = inner.WhereExists(svcSub)
+	if params.ServiceID != nil {
+		svcSub = svcSub.WhereEq("ws.service_id", *params.ServiceID)
 	}
+	if params.MaxRateKES != nil {
+		svcSub = svcSub.WhereLe("ws.rate_kes", *params.MaxRateKES)
+	}
+
+	inner = inner.WhereExists(svcSub)
 
 	rows, err := db.TableSub(inner, "nearby").
 		WhereLe("distance_km", radius).

@@ -196,6 +196,10 @@ func DeleteGalleryPhoto(ctx context.Context, profile *models.SexWorkerProfile, p
 			}
 		}
 
+		if err := enforceOnlineProfileCompletenessInTx(ctx, profile.ID); err != nil {
+			return "", err
+		}
+
 		return path, nil
 	})
 	if err != nil {

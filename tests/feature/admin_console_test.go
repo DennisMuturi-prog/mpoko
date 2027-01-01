@@ -488,10 +488,24 @@ func TestAdminSuspensionCascadeLocksOutActiveSessionAndUnsuspensionRestoresLogin
 		AssertInvalidMessage("email", "suspended").
 		AssertGuest()
 
-	// 7. Admin unsuspends the Sex Worker and verifies they can log in again.
+	// 7. Admin console lists suspended users (even with no reports) in suspendedUsers without leaking PII,
+	// and unsuspending removes them from suspendedUsers and lets them log in again.
+	client.ActingAs(&admin).
+		Get("/admin").
+		AssertOK().
+		AssertInertia("Admin/Console").
+		AssertPropCount("suspendedUsers", 1).
+		AssertProp("suspendedUsers.0.id", worker.ID).
+		AssertProp("suspendedUsers.0.display_name", worker.DisplayName)
+
 	client.ActingAs(&admin).
 		Delete(fmt.Sprintf("/admin/users/%d/suspension", worker.ID)).
 		AssertRedirect("/admin")
+
+	client.ActingAs(&admin).
+		Get("/admin").
+		AssertOK().
+		AssertPropCount("suspendedUsers", 0)
 
 	client.Refresh(&worker)
 	if worker.SuspendedAt != nil {

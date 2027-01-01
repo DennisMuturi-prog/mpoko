@@ -19,6 +19,8 @@ const DefaultLinkUpLocationTimeout = 2 * time.Hour
 
 var (
 	ErrLocationSharingUnavailable = errors.New("link_ups: location sharing is only available for confirmed or en route link-ups")
+	ErrLocationSharingNotActive   = errors.New("link_ups: live location sharing is not active")
+	ErrLocationSharingExpired     = errors.New("link_ups: live location sharing window has expired")
 )
 
 type LinkUpLocationSnapshot struct {
@@ -32,7 +34,7 @@ type LinkUpLocationSnapshot struct {
 	FallbackPinLng           *float64   `json:"fallback_pin_lng"`
 }
 
-func UpdateLinkUpLocation(ctx context.Context, actor *models.User, linkUpID int64, lat, lng float64) (models.LinkUp, error) {
+func UpdateLinkUpLocation(ctx context.Context, actor *models.User, linkUpID int64, lat, lng float64, background bool) (models.LinkUp, error) {
 	if actor == nil || actor.IsSuspended() {
 		return models.LinkUp{}, ErrLinkUpForbidden
 	}
@@ -43,6 +45,8 @@ func UpdateLinkUpLocation(ctx context.Context, actor *models.User, linkUpID int6
 	var linkUp models.LinkUp
 	var linkUpEvt *events.LinkUpUpdated
 	var locationEvt events.LinkUpLocationUpdated
+	var stoppedEvt *events.LinkUpLocationStopped
+	var expired bool
 
 	err := db.Transaction(ctx, func(ctx context.Context) error {
 		var err error
@@ -68,9 +72,35 @@ func UpdateLinkUpLocation(ctx context.Context, actor *models.User, linkUpID int6
 		if !isLocationShareableStatus(linkUp.Status) {
 			return ErrLocationSharingUnavailable
 		}
+		if background && !linkUp.LocationSharingActive {
+			return ErrLocationSharingNotActive
+		}
+
+		now := date.Now(ctx).UTC()
+		if linkUp.LocationSharingActive &&
+			linkUp.LocationSharingStartedAt != nil &&
+			!linkUp.LocationSharingStartedAt.Add(DefaultLinkUpLocationTimeout).After(now) {
+			if err := clearEphemeralLocationInTx(ctx, &linkUp); err != nil {
+				return err
+			}
+
+			stoppedEvt = &events.LinkUpLocationStopped{
+				LinkUpID:       linkUp.ID,
+				ConversationID: linkUp.ConversationID,
+				Reason:         "timeout",
+			}
+
+			evt, err := loadLinkUpUpdatedEvent(ctx, linkUp)
+			if err != nil {
+				return err
+			}
+			linkUpEvt = &evt
+			expired = true
+
+			return nil
+		}
 
 		newlyActivated := !linkUp.LocationSharingActive
-		now := date.Now(ctx).UTC()
 		startedAt := linkUp.LocationSharingStartedAt
 		if startedAt == nil {
 			startedAt = &now
@@ -102,6 +132,17 @@ func UpdateLinkUpLocation(ctx context.Context, actor *models.User, linkUpID int6
 		return models.LinkUp{}, err
 	}
 
+	if expired {
+		if err := event.Dispatch(ctx, *stoppedEvt); err != nil {
+			return linkUp, fmt.Errorf("dispatch link-up location timeout stopped event: %w", err)
+		}
+		if err := event.Dispatch(ctx, *linkUpEvt); err != nil {
+			return linkUp, fmt.Errorf("dispatch link-up updated on location timeout: %w", err)
+		}
+
+		return linkUp, ErrLocationSharingExpired
+	}
+
 	if linkUpEvt != nil {
 		if err := event.Dispatch(ctx, *linkUpEvt); err != nil {
 			return linkUp, fmt.Errorf("dispatch link-up updated on location start: %w", err)
@@ -126,6 +167,8 @@ func SetLinkUpFallbackPin(ctx context.Context, actor *models.User, linkUpID int6
 	var linkUp models.LinkUp
 	var linkUpEvt *events.LinkUpUpdated
 	var locationEvt events.LinkUpLocationUpdated
+	var stoppedEvt *events.LinkUpLocationStopped
+	var expired bool
 
 	err := db.Transaction(ctx, func(ctx context.Context) error {
 		var err error
@@ -152,8 +195,31 @@ func SetLinkUpFallbackPin(ctx context.Context, actor *models.User, linkUpID int6
 			return ErrLocationSharingUnavailable
 		}
 
-		newlyActivated := !linkUp.LocationSharingActive
 		now := date.Now(ctx).UTC()
+		if linkUp.LocationSharingActive &&
+			linkUp.LocationSharingStartedAt != nil &&
+			!linkUp.LocationSharingStartedAt.Add(DefaultLinkUpLocationTimeout).After(now) {
+			if err := clearEphemeralLocationInTx(ctx, &linkUp); err != nil {
+				return err
+			}
+
+			stoppedEvt = &events.LinkUpLocationStopped{
+				LinkUpID:       linkUp.ID,
+				ConversationID: linkUp.ConversationID,
+				Reason:         "timeout",
+			}
+
+			evt, err := loadLinkUpUpdatedEvent(ctx, linkUp)
+			if err != nil {
+				return err
+			}
+			linkUpEvt = &evt
+			expired = true
+
+			return nil
+		}
+
+		newlyActivated := !linkUp.LocationSharingActive
 		startedAt := linkUp.LocationSharingStartedAt
 		if startedAt == nil {
 			startedAt = &now
@@ -183,6 +249,17 @@ func SetLinkUpFallbackPin(ctx context.Context, actor *models.User, linkUpID int6
 	})
 	if err != nil {
 		return models.LinkUp{}, err
+	}
+
+	if expired {
+		if err := event.Dispatch(ctx, *stoppedEvt); err != nil {
+			return linkUp, fmt.Errorf("dispatch link-up location timeout stopped event: %w", err)
+		}
+		if err := event.Dispatch(ctx, *linkUpEvt); err != nil {
+			return linkUp, fmt.Errorf("dispatch link-up updated on location timeout: %w", err)
+		}
+
+		return linkUp, ErrLocationSharingExpired
 	}
 
 	if linkUpEvt != nil {
@@ -398,8 +475,8 @@ func hasEphemeralLocation(linkUp models.LinkUp) bool {
 		linkUp.FallbackPinLng != nil
 }
 
-func clearEphemeralLocationInTx(ctx context.Context, linkUp *models.LinkUp) error {
-	if err := model.Update(ctx, linkUp, db.Values{
+func clearEphemeralLocationFields() db.Values {
+	return db.Values{
 		"location_sharing_active":     false,
 		"location_sharing_started_at": nil,
 		"live_lat":                    nil,
@@ -407,7 +484,11 @@ func clearEphemeralLocationInTx(ctx context.Context, linkUp *models.LinkUp) erro
 		"live_updated_at":             nil,
 		"fallback_pin_lat":            nil,
 		"fallback_pin_lng":            nil,
-	}); err != nil {
+	}
+}
+
+func clearEphemeralLocationInTx(ctx context.Context, linkUp *models.LinkUp) error {
+	if err := model.Update(ctx, linkUp, clearEphemeralLocationFields()); err != nil {
 		return fmt.Errorf("clear ephemeral link-up location: %w", err)
 	}
 

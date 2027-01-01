@@ -1,7 +1,10 @@
-import { Link, usePage } from '@inertiajs/react';
-import type { ReactNode } from 'react';
+import { Link, router, usePage } from '@inertiajs/react';
+import { type ReactNode, useEffect } from 'react';
 
+import { readXsrfToken } from '@/lib/echo';
 import type { SharedProps } from '@/types/mpoko';
+
+export const WORKER_HEARTBEAT_EVENT = 'mpoko:worker-heartbeat';
 
 interface NavItem {
     label: string;
@@ -35,10 +38,76 @@ export function AppShell({ title, wide = false, children }: AppShellProps) {
 
     const isSexWorker = user?.role === 'sex_worker';
     const isAdmin = Boolean(user?.is_admin);
+    const workerAvailability = page.props.worker_availability ?? null;
+    const workerHeartbeatIntervalSeconds = page.props.worker_heartbeat_interval_seconds ?? 60;
     const homeHref = isSexWorker ? '/worker' : '/scan';
     const baseNav = isSexWorker ? workerNav : enjoyerNav;
     const navItems = isAdmin ? [...baseNav, { label: 'Admin', href: '/admin' }] : baseNav;
     const maxWidthClass = wide ? 'max-w-4xl' : 'max-w-md';
+
+    useEffect(() => {
+        if (
+            !isSexWorker ||
+            workerAvailability !== 'online' ||
+            typeof window === 'undefined' ||
+            !('geolocation' in navigator)
+        ) {
+            return;
+        }
+
+        const sendHeartbeat = async (lat: number, lng: number) => {
+            try {
+                const headers: Record<string, string> = {
+                    'Content-Type': 'application/json',
+                    Accept: 'application/json',
+                };
+                const xsrf = readXsrfToken();
+                if (xsrf) {
+                    headers['X-XSRF-TOKEN'] = xsrf;
+                }
+
+                const response = await fetch('/worker/heartbeat', {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers,
+                    body: JSON.stringify({ lat, lng }),
+                });
+
+                if (response.status === 409) {
+                    router.reload();
+                    return;
+                }
+
+                if (response.ok) {
+                    const payload = (await response.json()) as { ok: boolean; last_seen_at?: string | null };
+                    window.dispatchEvent(
+                        new CustomEvent<{ last_seen_at: string | null }>(WORKER_HEARTBEAT_EVENT, {
+                            detail: { last_seen_at: payload.last_seen_at ?? null },
+                        }),
+                    );
+                }
+            } catch {
+                // Silent network retry on next heartbeat tick.
+            }
+        };
+
+        const intervalMs = Math.max(15, workerHeartbeatIntervalSeconds) * 1000;
+        const timer = window.setInterval(() => {
+            navigator.geolocation.getCurrentPosition(
+                (position) => {
+                    void sendHeartbeat(position.coords.latitude, position.coords.longitude);
+                },
+                () => {
+                    // Silent retry on next heartbeat tick if transient GPS error occurs.
+                },
+                { enableHighAccuracy: false, timeout: 10000, maximumAge: 30000 },
+            );
+        }, intervalMs);
+
+        return () => {
+            window.clearInterval(timer);
+        };
+    }, [isSexWorker, workerAvailability, workerHeartbeatIntervalSeconds]);
 
     return (
         <div className="min-h-screen bg-zinc-950 text-zinc-100">

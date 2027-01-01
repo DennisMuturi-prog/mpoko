@@ -219,3 +219,56 @@ func validateCoordinates(lat, lng float64) error {
 
 	return nil
 }
+
+func enforceOnlineProfileCompletenessInTx(ctx context.Context, profileID int64) error {
+	profile, err := model.Find[models.SexWorkerProfile](ctx, profileID)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return nil
+		}
+
+		return fmt.Errorf("reload sex worker profile %d: %w", profileID, err)
+	}
+	if profile.Availability != models.AvailabilityOnline {
+		return nil
+	}
+
+	hasCoverPhoto, err := model.Query[models.GalleryPhoto]().
+		WhereEq("sex_worker_profile_id", profile.ID).
+		WhereEq("is_cover", true).
+		Exists(ctx)
+	if err != nil {
+		return fmt.Errorf("check cover photo completeness: %w", err)
+	}
+
+	hasActiveService, err := db.Table("worker_services as ws").
+		Join("services as s", "s.id", "=", "ws.service_id").
+		WhereEq("ws.sex_worker_profile_id", profile.ID).
+		WhereEq("ws.active", true).
+		WhereGt("ws.rate_kes", 0).
+		WhereEq("s.active", true).
+		Exists(ctx)
+	if err != nil {
+		return fmt.Errorf("check active service completeness: %w", err)
+	}
+
+	if hasCoverPhoto && hasActiveService {
+		return nil
+	}
+
+	now := date.Now(ctx).UTC()
+	if _, err := db.Table("sex_worker_profiles").
+		WhereEq("id", profile.ID).
+		WhereEq("availability", models.AvailabilityOnline).
+		Update(ctx, db.Values{
+			"availability": models.AvailabilityOffline,
+			"presence_lat": nil,
+			"presence_lng": nil,
+			"last_seen_at": nil,
+			"updated_at":   now,
+		}); err != nil {
+		return fmt.Errorf("flip incomplete sex worker profile %d offline: %w", profile.ID, err)
+	}
+
+	return nil
+}

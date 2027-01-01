@@ -10,6 +10,7 @@ import (
 
 	"go.laravel.com/broadcast"
 	"go.laravel.com/broadcasttest"
+	"go.laravel.com/date"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/model"
 
@@ -365,7 +366,7 @@ func TestLinkUpLocationPermissionsChannelAuthLiveUpdatesAndFallbackPin(t *testin
 	})
 
 	// Suspended Sex Worker is immediately rejected from GET /location and private location channel.
-	suspendedAt := time.Now().UTC()
+	suspendedAt := date.Now(client.Context()).UTC()
 	if err := model.Update(client.Context(), &worker, map[string]any{"suspended_at": &suspendedAt}); err != nil {
 		t.Fatalf("suspend worker: %v", err)
 	}
@@ -576,5 +577,127 @@ func TestLinkUpLocationPurgeOnManualStopArrivalCancellationAndTwoHourTimeout(t *
 			Get(fmt.Sprintf("/conversations/%d", convFresh.ID)).
 			AssertOK().
 			AssertProp("activeLinkUpLocation.active", true)
+	})
+
+	t.Run("background PUT rejected after manual stop or timeout without re-activating", func(t *testing.T) {
+		client, _ := newReverbTestClient(t)
+		worker, enjoyer, conv, linkUp := createConfirmedLinkUpFixture(t, client, "Farah", "Musa")
+
+		// Start sharing explicitly, then stop manually.
+		client.ActingAs(&enjoyer).
+			PutJSON(fmt.Sprintf("/link-ups/%d/location", linkUp.ID), map[string]any{
+				"lat":        -1.281000,
+				"lng":        36.811000,
+				"background": false,
+			}).
+			AssertOK()
+
+		client.ActingAs(&enjoyer).
+			DeleteJSON(fmt.Sprintf("/link-ups/%d/location", linkUp.ID)).
+			AssertOK()
+
+		// A stale watchPosition background tick arriving after manual stop MUST get 409 and NOT re-activate.
+		client.ActingAs(&enjoyer).
+			PutJSON(fmt.Sprintf("/link-ups/%d/location", linkUp.ID), map[string]any{
+				"lat":        -1.289999,
+				"lng":        36.819999,
+				"background": true,
+			}).
+			AssertConflict().
+			AssertJSONPath("ok", false).
+			AssertJSONPath("error", "location_sharing_not_active")
+
+		assertEphemeralLocationPurged(t, client, &worker, conv.ID, &linkUp, "-1.289999", "36.819999")
+
+		// Also verify background PUT after 2-hour timeout job gets 409 and does NOT re-activate.
+		client.ActingAs(&enjoyer).
+			PutJSON(fmt.Sprintf("/link-ups/%d/location", linkUp.ID), map[string]any{
+				"lat":        -1.282000,
+				"lng":        36.812000,
+				"background": false,
+			}).
+			AssertOK()
+
+		client.Travel(2*time.Hour + time.Minute)
+		client.Attempt(jobs.ExpireLinkUpLocations{}).AssertSucceeded()
+
+		client.ActingAs(&enjoyer).
+			PutJSON(fmt.Sprintf("/link-ups/%d/location", linkUp.ID), map[string]any{
+				"lat":        -1.287777,
+				"lng":        36.817777,
+				"background": true,
+			}).
+			AssertConflict().
+			AssertJSONPath("error", "location_sharing_not_active")
+
+		assertEphemeralLocationPurged(t, client, &worker, conv.ID, &linkUp, "-1.287777", "36.817777")
+	})
+
+	t.Run("PUT location and fallback-pin past 2 hours immediately purge and broadcast timeout stop", func(t *testing.T) {
+		client, broadcasts := newReverbTestClient(t)
+
+		// 1. Live location PUT past 2 hours (before cleanup job has run).
+		worker1, enjoyer1, conv1, linkUp1 := createConfirmedLinkUpFixture(t, client, "Gala", "Noor")
+		client.ActingAs(&enjoyer1).
+			PutJSON(fmt.Sprintf("/link-ups/%d/location", linkUp1.ID), map[string]any{
+				"lat": -1.241111,
+				"lng": 36.841111,
+			}).
+			AssertOK()
+
+		client.Travel(2 * time.Hour)
+
+		client.ActingAs(&enjoyer1).
+			PutJSON(fmt.Sprintf("/link-ups/%d/location", linkUp1.ID), map[string]any{
+				"lat":        -1.242222,
+				"lng":        36.842222,
+				"background": true,
+			}).
+			AssertConflict().
+			AssertJSONPath("ok", false).
+			AssertJSONPath("error", "location_sharing_expired")
+
+		broadcasts.AssertBroadcasted(func(e events.LinkUpLocationStopped, b broadcasttest.Broadcast) bool {
+			return !b.Queued &&
+				e.LinkUpID == linkUp1.ID &&
+				e.ConversationID == conv1.ID &&
+				e.Reason == "timeout" &&
+				slices.Contains(b.Channels, broadcast.Private(fmt.Sprintf("link-ups.%d.location", linkUp1.ID))) &&
+				slices.Contains(b.Channels, broadcast.Private(fmt.Sprintf("conversations.%d", conv1.ID)))
+		})
+		broadcasts.AssertBroadcasted(func(e events.LinkUpUpdated, b broadcasttest.Broadcast) bool {
+			return !b.Queued &&
+				e.ID == linkUp1.ID &&
+				!e.LocationSharingActive
+		})
+		assertEphemeralLocationPurged(t, client, &worker1, conv1.ID, &linkUp1, "-1.241111", "36.841111", "-1.242222", "36.842222")
+
+		// 2. Fallback pin PUT past 2 hours (before cleanup job has run).
+		worker2, enjoyer2, conv2, linkUp2 := createConfirmedLinkUpFixture(t, client, "Hana", "Otis")
+		client.ActingAs(&enjoyer2).
+			PutJSON(fmt.Sprintf("/link-ups/%d/fallback-pin", linkUp2.ID), map[string]any{
+				"lat": -1.251111,
+				"lng": 36.851111,
+			}).
+			AssertOK()
+
+		client.Travel(2*time.Hour + 5*time.Minute)
+
+		client.ActingAs(&enjoyer2).
+			PutJSON(fmt.Sprintf("/link-ups/%d/fallback-pin", linkUp2.ID), map[string]any{
+				"lat": -1.252222,
+				"lng": 36.852222,
+			}).
+			AssertConflict().
+			AssertJSONPath("ok", false).
+			AssertJSONPath("error", "location_sharing_expired")
+
+		broadcasts.AssertBroadcasted(func(e events.LinkUpLocationStopped, b broadcasttest.Broadcast) bool {
+			return !b.Queued &&
+				e.LinkUpID == linkUp2.ID &&
+				e.ConversationID == conv2.ID &&
+				e.Reason == "timeout"
+		})
+		assertEphemeralLocationPurged(t, client, &worker2, conv2.ID, &linkUp2, "-1.251111", "36.851111", "-1.252222", "36.852222")
 	})
 }

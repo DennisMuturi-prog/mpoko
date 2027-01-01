@@ -13,8 +13,9 @@ import (
 )
 
 type UpdateLocation struct {
-	Lat *float64 `json:"lat"`
-	Lng *float64 `json:"lng"`
+	Lat        *float64 `json:"lat"`
+	Lng        *float64 `json:"lng"`
+	Background bool     `json:"background"`
 }
 
 func (f *UpdateLocation) Rules() validation.Rules {
@@ -58,13 +59,25 @@ func Update(r *web.Request) *web.Response {
 	}
 
 	user := models.CurrentUser(r)
-	linkUp, err := actions.UpdateLinkUpLocation(r, user, linkUpID, *form.Lat, *form.Lng)
+	linkUp, err := actions.UpdateLinkUpLocation(r, user, linkUpID, *form.Lat, *form.Lng, form.Background)
 	if err != nil {
 		switch {
 		case errors.Is(err, actions.ErrLinkUpNotFound):
 			return web.Abort(http.StatusNotFound)
 		case errors.Is(err, actions.ErrLinkUpForbidden):
 			return web.Abort(http.StatusForbidden)
+		case errors.Is(err, actions.ErrLocationSharingNotActive):
+			return web.JSON(map[string]any{
+				"ok":      false,
+				"error":   "location_sharing_not_active",
+				"message": "Live location sharing is no longer active.",
+			}).WithStatus(http.StatusConflict)
+		case errors.Is(err, actions.ErrLocationSharingExpired):
+			return web.JSON(map[string]any{
+				"ok":      false,
+				"error":   "location_sharing_expired",
+				"message": "Live location sharing automatically expired after 2 hours.",
+			}).WithStatus(http.StatusConflict)
 		case errors.Is(err, actions.ErrLocationSharingUnavailable):
 			return web.Invalid("location", "Live location sharing is only available while a Link-Up is Confirmed or En Route.")
 		case errors.Is(err, actions.ErrInvalidCoordinates):

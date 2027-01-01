@@ -274,6 +274,49 @@ func TestDiditProviderParseWebhookStatusesAndAgeCheck(t *testing.T) {
 			t.Errorf("Underage = false, want true")
 		}
 	})
+
+	t.Run("expired and abandoned map to retryable rejected with session_expired reason", func(t *testing.T) {
+		client := newTestApp(t)
+		for _, rawStatus := range []string{"Expired", "Abandoned"} {
+			body := []byte(`{"session_id":"didit-sess-exp","status":"` + rawStatus + `"}`)
+			headers := http.Header{}
+			headers.Set(verification.DiditSignatureHeader, signDidit(secret, body))
+
+			decision, err := provider.ParseWebhook(client.Context(), body, headers)
+			if err != nil {
+				t.Fatalf("ParseWebhook(%q) error: %v", rawStatus, err)
+			}
+			if decision.Status != verification.DecisionRejected {
+				t.Errorf("ParseWebhook(%q) Status = %q, want rejected", rawStatus, decision.Status)
+			}
+			if decision.Underage {
+				t.Errorf("ParseWebhook(%q) Underage = true, want false", rawStatus)
+			}
+			if decision.Reason != "session_expired" {
+				t.Errorf("ParseWebhook(%q) Reason = %q, want session_expired", rawStatus, decision.Reason)
+			}
+		}
+	})
+
+	t.Run("not started and in progress map to non-terminal pending", func(t *testing.T) {
+		client := newTestApp(t)
+		for _, rawStatus := range []string{"Not Started", "In Progress"} {
+			body := []byte(`{"session_id":"didit-sess-prog","status":"` + rawStatus + `"}`)
+			headers := http.Header{}
+			headers.Set(verification.DiditSignatureHeader, signDidit(secret, body))
+
+			decision, err := provider.ParseWebhook(client.Context(), body, headers)
+			if err != nil {
+				t.Fatalf("ParseWebhook(%q) error: %v", rawStatus, err)
+			}
+			if decision.Status != verification.DecisionPending {
+				t.Errorf("ParseWebhook(%q) Status = %q, want pending", rawStatus, decision.Status)
+			}
+			if decision.Underage {
+				t.Errorf("ParseWebhook(%q) Underage = true, want false", rawStatus)
+			}
+		}
+	})
 }
 
 func TestDiditProviderRejectsInvalidAndMissingSignatures(t *testing.T) {

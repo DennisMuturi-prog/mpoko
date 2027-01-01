@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"unicode/utf8"
 
@@ -119,18 +120,13 @@ func BlockUser(ctx context.Context, blocker *models.User, targetUserID int64) er
 			wasActive := lu.IsActive()
 			hadLocation := hasEphemeralLocation(lu)
 
-			if err := model.Update(ctx, &lu, db.Values{
-				"status":                      models.LinkUpCancelled,
-				"cancelled_by_id":             &blockerID,
-				"cancelled_at":                &now,
-				"location_sharing_active":     false,
-				"location_sharing_started_at": nil,
-				"live_lat":                    nil,
-				"live_lng":                    nil,
-				"live_updated_at":             nil,
-				"fallback_pin_lat":            nil,
-				"fallback_pin_lng":            nil,
-			}); err != nil {
+			updates := db.Values{
+				"status":          models.LinkUpCancelled,
+				"cancelled_by_id": &blockerID,
+				"cancelled_at":    &now,
+			}
+			maps.Copy(updates, clearEphemeralLocationFields())
+			if err := model.Update(ctx, &lu, updates); err != nil {
 				return fmt.Errorf("cancel link-up %d on block: %w", lu.ID, err)
 			}
 

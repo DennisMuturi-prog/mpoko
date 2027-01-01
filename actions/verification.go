@@ -92,6 +92,9 @@ func ApplyVerificationWebhook(ctx context.Context, decision verification.Webhook
 		}
 
 		switch decision.Status {
+		case verification.DecisionPending:
+			return nil
+
 		case verification.DecisionVerified:
 			if profile.VerificationStatus == models.VerificationVerified {
 				return nil

@@ -3,6 +3,8 @@ import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react'
 
 import { FuzzyScanMap } from '@/components/FuzzyScanMap';
 import { AppShell } from '@/layouts/AppShell';
+import { formatKes } from '@/lib/format';
+import { describeGeolocationError, type GeolocationErrorInfo } from '@/lib/geolocation';
 import type { ScanFilters, ScanResultCard, Service } from '@/types/mpoko';
 
 interface Props {
@@ -12,14 +14,7 @@ interface Props {
     filters: ScanFilters;
 }
 
-type GeoErrorState = {
-    denied: boolean;
-    message: string;
-} | null;
-
-function formatKes(amount: number): string {
-    return `KES ${amount.toLocaleString('en-KE')}`;
-}
+type GeoErrorState = GeolocationErrorInfo | null;
 
 function buildQueryParams(
     lat: number,
@@ -62,26 +57,6 @@ function buildProfileQueryString(filters: ScanFilters): string {
 
     const encoded = search.toString();
     return encoded ? `?${encoded}` : '';
-}
-
-function describeGeolocationError(err: GeolocationPositionError): { denied: boolean; message: string } {
-    if (err.code === err.PERMISSION_DENIED) {
-        return {
-            denied: true,
-            message: 'Location access was denied. Enable location permission to run a nearby Scan.',
-        };
-    }
-    if (err.code === err.TIMEOUT) {
-        return {
-            denied: false,
-            message: 'Location request timed out. Check your GPS signal and try scanning again.',
-        };
-    }
-
-    return {
-        denied: false,
-        message: 'Could not read your current location. Make sure location services are enabled and try again.',
-    };
 }
 
 export default function Scan({ services, results, hasLocation, filters }: Props) {
@@ -139,7 +114,7 @@ export default function Scan({ services, results, hasLocation, filters }: Props)
                 },
                 (error) => {
                     setLocating(false);
-                    setGeoError(describeGeolocationError(error));
+                    setGeoError(describeGeolocationError(error, 'scan'));
                 },
                 { enableHighAccuracy: false, timeout: 15000, maximumAge: 60000 },
             );

@@ -11,7 +11,9 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
+	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/model"
@@ -560,7 +562,29 @@ func TestPrivateGalleryServingRouteAndDashboardChecklist(t *testing.T) {
 	// Unauthenticated guest is redirected to /login.
 	client.NewBrowser().Get(photoURL).AssertRedirect("/login")
 
-	// Authenticated Sex Enjoyer receives 200 with private cache headers and valid image bytes.
+	// While Sex Worker is still unverified, owner receives 200 but non-owner receives 404.
+	workerRes := client.NewBrowser().ActingAs(&worker).Get(photoURL).
+		AssertOK().
+		AssertHeader("Content-Type", "image/jpeg").
+		AssertHeaderContains("Cache-Control", "private")
+
+	if _, err := jpeg.Decode(bytes.NewReader([]byte(workerRes.Body))); err != nil {
+		t.Fatalf("response body for Sex Worker is not a valid JPEG: %v", err)
+	}
+
+	client.NewBrowser().ActingAs(&enjoyer).Get(photoURL).AssertNotFound()
+
+	// Once Sex Worker is verified, an 18+ Sex Enjoyer receives 200 with private cache headers and valid image bytes.
+	now := date.Now(client.Context()).UTC()
+	birthYear := now.Year() - 25
+	if err := model.Update(client.Context(), &profile, db.Values{
+		"verification_status": models.VerificationVerified,
+		"verified_at":         &now,
+		"verified_birth_year": &birthYear,
+	}); err != nil {
+		t.Fatalf("verify worker profile: %v", err)
+	}
+
 	enjoyerRes := client.NewBrowser().ActingAs(&enjoyer).Get(photoURL).
 		AssertOK().
 		AssertHeader("Content-Type", "image/jpeg").
@@ -571,16 +595,81 @@ func TestPrivateGalleryServingRouteAndDashboardChecklist(t *testing.T) {
 		t.Fatalf("response body for Sex Enjoyer is not a valid JPEG: %v", err)
 	}
 
-	// Authenticated Sex Worker also receives 200 with valid image bytes.
-	workerRes := client.NewBrowser().ActingAs(&worker).Get(photoURL).
-		AssertOK().
-		AssertHeader("Content-Type", "image/jpeg").
-		AssertHeaderContains("Cache-Control", "private")
-
-	if _, err := jpeg.Decode(bytes.NewReader([]byte(workerRes.Body))); err != nil {
-		t.Fatalf("response body for Sex Worker is not a valid JPEG: %v", err)
-	}
-
 	// Missing photo ID returns 404.
 	client.NewBrowser().ActingAs(&enjoyer).Get("/gallery-photos/999999").AssertNotFound()
+}
+
+func TestPrivateGalleryAuthorizationChecksViewerAgeAndOwnerStatus(t *testing.T) {
+	client := tests.New(t, laraveltest.FakeDisk())
+	now := date.Now(client.Context()).UTC()
+
+	uploadPhotoFor := func(worker *models.User, profile *models.SexWorkerProfile) models.GalleryPhoto {
+		t.Helper()
+		client.ActingAs(worker).
+			Upload("/worker/gallery", nil, webtest.File{
+				Field:   "photo",
+				Name:    "gallery.jpg",
+				Content: testJPEGBytes(t, 90, 120, 200),
+			}).
+			AssertRedirect("/worker/profile")
+
+		photo, err := model.Query[models.GalleryPhoto]().
+			WhereEq("sex_worker_profile_id", profile.ID).
+			OrderByDesc("id").
+			First(client.Context())
+		if err != nil {
+			t.Fatalf("load uploaded photo: %v", err)
+		}
+		return photo
+	}
+
+	// 1. Verified Sex Worker photo vs adult, underage, and missing-DOB viewers.
+	verifiedWorker := client.Create(factories.User.State(factories.SexWorker))
+	verifiedProfile := client.Create(factories.SexWorkerProfile.For(verifiedWorker).State(factories.VerifiedProfile))
+	verifiedPhoto := uploadPhotoFor(&verifiedWorker, &verifiedProfile)
+
+	adultEnjoyer := client.Create(factories.User.State(factories.SexEnjoyer))
+	underageDOB := time.Date(now.Year()-17, now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	underageEnjoyer := client.Create(factories.User.State(factories.SexEnjoyer), func(u *models.User) {
+		u.DateOfBirth = &underageDOB
+	})
+	missingDOBEnjoyer := client.Create(factories.User.State(factories.SexEnjoyer), func(u *models.User) {
+		u.DateOfBirth = nil
+	})
+
+	client.NewBrowser().ActingAs(&adultEnjoyer).Get(verifiedPhoto.URL()).AssertOK()
+	client.NewBrowser().ActingAs(&underageEnjoyer).Get(verifiedPhoto.URL()).AssertForbidden()
+	client.NewBrowser().ActingAs(&missingDOBEnjoyer).Get(verifiedPhoto.URL()).AssertForbidden()
+
+	// 2. Unverified Sex Worker photo returns 404 to non-owner, 200 to owner.
+	unverifiedWorker := client.Create(factories.User.State(factories.SexWorker))
+	unverifiedProfile := client.Create(factories.SexWorkerProfile.For(unverifiedWorker))
+	unverifiedPhoto := uploadPhotoFor(&unverifiedWorker, &unverifiedProfile)
+
+	client.NewBrowser().ActingAs(&adultEnjoyer).Get(unverifiedPhoto.URL()).AssertNotFound()
+	client.NewBrowser().ActingAs(&unverifiedWorker).Get(unverifiedPhoto.URL()).AssertOK()
+
+	// 3. Underage-locked Sex Worker photo returns 404 to non-owner, 200 to owner.
+	lockedWorker := client.Create(factories.User.State(factories.SexWorker))
+	lockedProfile := client.Create(factories.SexWorkerProfile.For(lockedWorker), func(p *models.SexWorkerProfile) {
+		p.VerificationStatus = models.VerificationRejected
+		p.VerificationLockedUnderage = true
+	})
+	lockedPhoto := uploadPhotoFor(&lockedWorker, &lockedProfile)
+
+	client.NewBrowser().ActingAs(&adultEnjoyer).Get(lockedPhoto.URL()).AssertNotFound()
+	client.NewBrowser().ActingAs(&lockedWorker).Get(lockedPhoto.URL()).AssertOK()
+
+	// 4. Suspended Sex Worker photo returns 404 to non-owner.
+	suspendedWorker := client.Create(factories.User.State(factories.SexWorker))
+	suspendedProfile := client.Create(factories.SexWorkerProfile.For(suspendedWorker).State(factories.VerifiedProfile))
+	suspendedPhoto := uploadPhotoFor(&suspendedWorker, &suspendedProfile)
+
+	if err := model.Update(client.Context(), &suspendedWorker, db.Values{
+		"suspended_at": &now,
+	}); err != nil {
+		t.Fatalf("suspend worker: %v", err)
+	}
+
+	client.NewBrowser().ActingAs(&adultEnjoyer).Get(suspendedPhoto.URL()).AssertNotFound()
 }

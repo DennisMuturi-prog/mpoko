@@ -1,7 +1,8 @@
 import { Form, Link, router, usePage } from '@inertiajs/react';
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 
-import { AppShell } from '@/layouts/AppShell';
+import { AppShell, WORKER_HEARTBEAT_EVENT } from '@/layouts/AppShell';
+import { describeGeolocationError, type GeolocationErrorInfo } from '@/lib/geolocation';
 import type {
     OnlineReadiness,
     SexWorkerProfile,
@@ -20,10 +21,7 @@ interface Props {
     fakeVerificationUrl?: string | null;
 }
 
-type GeoErrorState = {
-    denied: boolean;
-    message: string;
-} | null;
+type GeoErrorState = GeolocationErrorInfo | null;
 
 const verificationBadge: Record<VerificationStatus, { label: string; className: string }> = {
     unverified: {
@@ -97,45 +95,10 @@ function formatLastSeen(isoDate: string | null): string | null {
     });
 }
 
-function readXsrfToken(): string {
-    if (typeof document === 'undefined') {
-        return '';
-    }
-
-    const match = document.cookie
-        .split('; ')
-        .find((entry) => entry.startsWith('XSRF-TOKEN='))
-        ?.slice('XSRF-TOKEN='.length);
-
-    return match ? decodeURIComponent(match) : '';
-}
-
-function describeGeolocationError(err: GeolocationPositionError): { denied: boolean; message: string } {
-    if (err.code === err.PERMISSION_DENIED) {
-        return {
-            denied: true,
-            message:
-                'Location access was denied. Mpoko needs your approximate location while Online so nearby Scans can find you.',
-        };
-    }
-    if (err.code === err.TIMEOUT) {
-        return {
-            denied: false,
-            message: 'Location request timed out. Move to an area with better GPS signal and try again.',
-        };
-    }
-
-    return {
-        denied: false,
-        message: 'Could not determine your current location. Check device location services and try again.',
-    };
-}
-
 export default function Dashboard({
     profile,
     checklist,
     readiness,
-    heartbeatIntervalSeconds,
     activeLinkUpConversationId,
     fakeVerificationUrl,
 }: Props) {
@@ -151,58 +114,23 @@ export default function Dashboard({
         setLastSeenAt(profile.last_seen_at);
     }, [profile.last_seen_at]);
 
-    const sendHeartbeat = useCallback(async (lat: number, lng: number) => {
-        try {
-            const response = await fetch('/worker/heartbeat', {
-                method: 'POST',
-                credentials: 'same-origin',
-                headers: {
-                    'Content-Type': 'application/json',
-                    Accept: 'application/json',
-                    'X-XSRF-TOKEN': readXsrfToken(),
-                },
-                body: JSON.stringify({ lat, lng }),
-            });
-
-            if (response.status === 409) {
-                router.reload({ only: ['profile', 'readiness'] });
-                return;
-            }
-
-            if (response.ok) {
-                const payload = (await response.json()) as { ok: boolean; last_seen_at?: string | null };
-                if (payload.last_seen_at) {
-                    setLastSeenAt(payload.last_seen_at);
-                }
-            }
-        } catch {
-            // Silent network retry on next heartbeat tick.
-        }
-    }, []);
-
     useEffect(() => {
-        if (profile.availability !== 'online' || typeof window === 'undefined' || !('geolocation' in navigator)) {
+        if (typeof window === 'undefined') {
             return;
         }
 
-        const intervalMs = Math.max(15, heartbeatIntervalSeconds) * 1000;
-        const timer = window.setInterval(() => {
-            navigator.geolocation.getCurrentPosition(
-                (position) => {
-                    setGeoError(null);
-                    void sendHeartbeat(position.coords.latitude, position.coords.longitude);
-                },
-                (error) => {
-                    setGeoError(describeGeolocationError(error));
-                },
-                { enableHighAccuracy: false, timeout: 10000, maximumAge: 30000 },
-            );
-        }, intervalMs);
-
-        return () => {
-            window.clearInterval(timer);
+        const handleHeartbeat = (event: Event) => {
+            const detail = (event as CustomEvent<{ last_seen_at: string | null }>).detail;
+            if (detail?.last_seen_at) {
+                setLastSeenAt(detail.last_seen_at);
+            }
         };
-    }, [profile.availability, heartbeatIntervalSeconds, sendHeartbeat]);
+
+        window.addEventListener(WORKER_HEARTBEAT_EVENT, handleHeartbeat);
+        return () => {
+            window.removeEventListener(WORKER_HEARTBEAT_EVENT, handleHeartbeat);
+        };
+    }, []);
 
     function handleGoOnline() {
         setGeoError(null);
@@ -235,7 +163,7 @@ export default function Dashboard({
             },
             (error) => {
                 setLocating(false);
-                setGeoError(describeGeolocationError(error));
+                setGeoError(describeGeolocationError(error, 'worker_online'));
             },
             { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
         );

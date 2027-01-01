@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"unicode/utf8"
 
@@ -109,6 +110,37 @@ func AdminUpdateService(ctx context.Context, serviceID int64, name string, activ
 			"active": active,
 		}); err != nil {
 			return models.Service{}, fmt.Errorf("update service %d: %w", serviceID, err)
+		}
+
+		if !active {
+			now := date.Now(ctx).UTC()
+			coverSub := db.Table("gallery_photos as gp").
+				WhereColumn("gp.sex_worker_profile_id", "=", "sex_worker_profiles.id").
+				WhereEq("gp.is_cover", true)
+			activeServiceSub := db.Table("worker_services as ws").
+				Join("services as s", "s.id", "=", "ws.service_id").
+				WhereColumn("ws.sex_worker_profile_id", "=", "sex_worker_profiles.id").
+				WhereEq("ws.active", true).
+				WhereGt("ws.rate_kes", 0).
+				WhereEq("s.active", true)
+
+			if _, err := db.Table("sex_worker_profiles").
+				WhereEq("availability", models.AvailabilityOnline).
+				WhereGroup(func(q *db.Query) *db.Query {
+					return q.WhereNotExists(coverSub).
+						OrWhereGroup(func(inner *db.Query) *db.Query {
+							return inner.WhereNotExists(activeServiceSub)
+						})
+				}).
+				Update(ctx, db.Values{
+					"availability": models.AvailabilityOffline,
+					"presence_lat": nil,
+					"presence_lng": nil,
+					"last_seen_at": nil,
+					"updated_at":   now,
+				}); err != nil {
+				return models.Service{}, fmt.Errorf("flip incomplete online sex workers offline: %w", err)
+			}
 		}
 
 		return service, nil
@@ -225,18 +257,13 @@ func AdminSuspendUser(ctx context.Context, admin *models.User, targetUserID int6
 			wasActive := lu.IsActive()
 			hadLocation := hasEphemeralLocation(lu)
 
-			if err := model.Update(ctx, &lu, db.Values{
-				"status":                      models.LinkUpCancelled,
-				"cancelled_by_id":             &adminID,
-				"cancelled_at":                &now,
-				"location_sharing_active":     false,
-				"location_sharing_started_at": nil,
-				"live_lat":                    nil,
-				"live_lng":                    nil,
-				"live_updated_at":             nil,
-				"fallback_pin_lat":            nil,
-				"fallback_pin_lng":            nil,
-			}); err != nil {
+			updates := db.Values{
+				"status":          models.LinkUpCancelled,
+				"cancelled_by_id": &adminID,
+				"cancelled_at":    &now,
+			}
+			maps.Copy(updates, clearEphemeralLocationFields())
+			if err := model.Update(ctx, &lu, updates); err != nil {
 				return fmt.Errorf("cancel link-up %d on suspension: %w", lu.ID, err)
 			}
 
