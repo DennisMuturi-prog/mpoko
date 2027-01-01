@@ -213,13 +213,24 @@ export interface PokeEligibility {
     cooldown_ends_at: string | null;
 }
 
+export interface ServiceBundleItem {
+    service_id: number;
+    service_name: string;
+    listed_rate_kes: number;
+}
+
+export interface ServiceBundle {
+    id: number;
+    listed_total_kes: number;
+    items: ServiceBundleItem[];
+}
+
 export interface SentPokeItem {
     id: number;
     worker_id: number;
     worker_display_name: string;
     worker_availability: WorkerAvailability;
-    service_id: number | null;
-    service_name: string | null;
+    service_bundle: ServiceBundle | null;
     note: string;
     status: PokeStatus;
     expires_at: string;
@@ -237,8 +248,7 @@ export interface IncomingPokeItem {
     rating_count: number;
     completed_link_ups_count: number;
     en_route_cancellations_count: number;
-    service_id: number | null;
-    service_name: string | null;
+    service_bundle: ServiceBundle | null;
     note: string;
     status: PokeStatus;
     expires_at: string;
@@ -253,7 +263,7 @@ export interface ConversationListItem {
     counterpart_id: number;
     counterpart_display_name: string;
     counterpart_role: UserRole;
-    service_name: string | null;
+    service_bundle: ServiceBundle | null;
     last_message_body: string | null;
     last_message_sender_display_name: string | null;
     last_message_at: string | null;
@@ -269,8 +279,7 @@ export interface ConversationCounterpart {
 
 export interface ConversationPokeContext {
     id: number;
-    service_id: number | null;
-    service_name: string | null;
+    service_bundle: ServiceBundle | null;
     note: string;
     created_at: string;
 }
@@ -357,8 +366,7 @@ export interface PokeCreatedPayload {
     rating_count: number;
     completed_link_ups_count: number;
     en_route_cancellations_count: number;
-    service_id: number | null;
-    service_name: string | null;
+    service_bundle: ServiceBundle | null;
     note: string;
     status: PokeStatus;
     expires_at: string;

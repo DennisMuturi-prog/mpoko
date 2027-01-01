@@ -14,17 +14,17 @@ import (
 )
 
 type ConversationListItem struct {
-	ID                           int64                     `json:"id"`
-	Status                       models.ConversationStatus `json:"status"`
-	CounterpartID                int64                     `json:"counterpart_id"`
-	CounterpartDisplayName       string                    `json:"counterpart_display_name"`
-	CounterpartRole              models.UserRole           `json:"counterpart_role"`
-	ServiceName                  *string                   `json:"service_name"`
-	LastMessageBody              *string                   `json:"last_message_body"`
-	LastMessageSenderDisplayName *string                   `json:"last_message_sender_display_name"`
-	LastMessageAt                *time.Time                `json:"last_message_at"`
-	ClosedAt                     *time.Time                `json:"closed_at"`
-	UpdatedAt                    time.Time                 `json:"updated_at"`
+	ID                           int64                        `json:"id"`
+	Status                       models.ConversationStatus    `json:"status"`
+	CounterpartID                int64                        `json:"counterpart_id"`
+	CounterpartDisplayName       string                       `json:"counterpart_display_name"`
+	CounterpartRole              models.UserRole              `json:"counterpart_role"`
+	ServiceBundle                *models.ServiceBundleSummary `json:"service_bundle"`
+	LastMessageBody              *string                      `json:"last_message_body"`
+	LastMessageSenderDisplayName *string                      `json:"last_message_sender_display_name"`
+	LastMessageAt                *time.Time                   `json:"last_message_at"`
+	ClosedAt                     *time.Time                   `json:"closed_at"`
+	UpdatedAt                    time.Time                    `json:"updated_at"`
 }
 
 type CounterpartSummary struct {
@@ -34,11 +34,10 @@ type CounterpartSummary struct {
 }
 
 type PokeContext struct {
-	ID          int64     `json:"id"`
-	ServiceID   *int64    `json:"service_id"`
-	ServiceName *string   `json:"service_name"`
-	Note        string    `json:"note"`
-	CreatedAt   time.Time `json:"created_at"`
+	ID            int64                        `json:"id"`
+	ServiceBundle *models.ServiceBundleSummary `json:"service_bundle"`
+	Note          string                       `json:"note"`
+	CreatedAt     time.Time                    `json:"created_at"`
 }
 
 type ConversationDetail struct {
@@ -110,7 +109,7 @@ type conversationRow struct {
 	EnjoyerID          int64                     `db:"enjoyer_id"`
 	WorkerDisplayName  string                    `db:"worker_display_name"`
 	EnjoyerDisplayName string                    `db:"enjoyer_display_name"`
-	ServiceName        *string                   `db:"service_name"`
+	ServiceBundleID    *int64                    `db:"service_bundle_id"`
 	Status             models.ConversationStatus `db:"status"`
 	ClosedAt           *time.Time                `db:"closed_at"`
 	UpdatedAt          time.Time                 `db:"updated_at"`
@@ -126,11 +125,10 @@ type messageRow struct {
 }
 
 type pokeContextRow struct {
-	ID          int64     `db:"id"`
-	ServiceID   *int64    `db:"service_id"`
-	ServiceName *string   `db:"service_name"`
-	Note        string    `db:"note"`
-	CreatedAt   time.Time `db:"created_at"`
+	ID              int64     `db:"id"`
+	ServiceBundleID *int64    `db:"service_bundle_id"`
+	Note            string    `db:"note"`
+	CreatedAt       time.Time `db:"created_at"`
 }
 
 type linkUpRow struct {
@@ -171,14 +169,13 @@ func Index(r *web.Request) *web.Response {
 		Join("users as w", "w.id", "=", "c.worker_id").
 		Join("users as e", "e.id", "=", "c.enjoyer_id").
 		Join("pokes as p", "p.id", "=", "c.poke_id").
-		LeftJoin("services as s", "s.id", "=", "p.service_id").
 		Select(
 			"c.id as id",
 			"c.worker_id as worker_id",
 			"c.enjoyer_id as enjoyer_id",
 			"w.display_name as worker_display_name",
 			"e.display_name as enjoyer_display_name",
-			"s.name as service_name",
+			"p.service_bundle_id as service_bundle_id",
 			"c.status as status",
 			"c.closed_at as closed_at",
 			"c.updated_at as updated_at",
@@ -194,10 +191,14 @@ func Index(r *web.Request) *web.Response {
 	}
 
 	lastMessages := make(map[int64]messageRow, len(rows))
+	bundleIDs := make([]int64, 0, len(rows))
 	if len(rows) > 0 {
 		convIDs := make([]int64, 0, len(rows))
 		for _, row := range rows {
 			convIDs = append(convIDs, row.ID)
+			if row.ServiceBundleID != nil {
+				bundleIDs = append(bundleIDs, *row.ServiceBundleID)
+			}
 		}
 
 		msgRows, err := db.Select[messageRow](r, `
@@ -222,6 +223,11 @@ func Index(r *web.Request) *web.Response {
 		}
 	}
 
+	bundlesMap, err := actions.LoadServiceBundlesByID(r, bundleIDs)
+	if err != nil {
+		return web.Fail(err)
+	}
+
 	items := make([]ConversationListItem, 0, len(rows))
 	for _, row := range rows {
 		counterpartID := row.EnjoyerID
@@ -233,13 +239,21 @@ func Index(r *web.Request) *web.Response {
 			counterpartRole = models.RoleSexWorker
 		}
 
+		var bundle *models.ServiceBundleSummary
+		if row.ServiceBundleID != nil {
+			if loaded, ok := bundlesMap[*row.ServiceBundleID]; ok {
+				copyBundle := loaded
+				bundle = &copyBundle
+			}
+		}
+
 		item := ConversationListItem{
 			ID:                     row.ID,
 			Status:                 row.Status,
 			CounterpartID:          counterpartID,
 			CounterpartDisplayName: counterpartName,
 			CounterpartRole:        counterpartRole,
-			ServiceName:            row.ServiceName,
+			ServiceBundle:          bundle,
 			ClosedAt:               row.ClosedAt,
 			UpdatedAt:              row.UpdatedAt,
 		}
@@ -293,11 +307,9 @@ func Show(r *web.Request) *web.Response {
 	}
 
 	pokeCtx, err := db.Table("pokes as p").
-		LeftJoin("services as s", "s.id", "=", "p.service_id").
 		Select(
 			"p.id as id",
-			"p.service_id as service_id",
-			"s.name as service_name",
+			"p.service_bundle_id as service_bundle_id",
 			"p.note as note",
 			"p.created_at as created_at",
 		).
@@ -305,6 +317,15 @@ func Show(r *web.Request) *web.Response {
 		First[pokeContextRow](r)
 	if err != nil {
 		return web.Fail(err)
+	}
+
+	var pokeBundle *models.ServiceBundleSummary
+	if pokeCtx.ServiceBundleID != nil {
+		loaded, err := actions.LoadServiceBundle(r, *pokeCtx.ServiceBundleID)
+		if err != nil {
+			return web.Fail(err)
+		}
+		pokeBundle = &loaded
 	}
 
 	msgRows, err := db.Table("messages as m").
@@ -526,11 +547,10 @@ func Show(r *web.Request) *web.Response {
 				Role:        counterpart.Role,
 			},
 			Poke: PokeContext{
-				ID:          pokeCtx.ID,
-				ServiceID:   pokeCtx.ServiceID,
-				ServiceName: pokeCtx.ServiceName,
-				Note:        pokeCtx.Note,
-				CreatedAt:   pokeCtx.CreatedAt,
+				ID:            pokeCtx.ID,
+				ServiceBundle: pokeBundle,
+				Note:          pokeCtx.Note,
+				CreatedAt:     pokeCtx.CreatedAt,
 			},
 		},
 		"messages":               messages,

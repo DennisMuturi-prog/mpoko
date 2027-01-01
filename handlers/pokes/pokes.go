@@ -1,6 +1,7 @@
 package pokes
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"time"
@@ -17,30 +18,42 @@ import (
 )
 
 type StorePoke struct {
-	ServiceID *int64 `json:"service_id"`
-	Note      string `json:"note"`
+	ServiceIDs []int64 `json:"service_ids"`
+	Note       string  `json:"note"`
 }
 
 func (f *StorePoke) Rules() validation.Rules {
 	return validation.For(f,
-		rule.Field(&f.ServiceID, rule.Min(1)).Label("service"),
+		rule.Field(&f.ServiceIDs, rule.Func(func(_ context.Context, field validation.Field) error {
+			seen := make(map[int64]struct{}, len(f.ServiceIDs))
+			for _, id := range f.ServiceIDs {
+				if id <= 0 {
+					return field.Fail("Please choose active Services offered by this Sex Worker.")
+				}
+				if _, dup := seen[id]; dup {
+					return field.Fail("Each Service can only be selected once.")
+				}
+				seen[id] = struct{}{}
+			}
+
+			return nil
+		})).Label("services"),
 		rule.Field(&f.Note, rule.Max(actions.MaxPokeNoteRunes)).Label("note"),
 	)
 }
 
 type SentPokeItem struct {
-	ID                 int64                     `json:"id"`
-	WorkerID           int64                     `json:"worker_id"`
-	WorkerDisplayName  string                    `json:"worker_display_name"`
-	WorkerAvailability models.WorkerAvailability `json:"worker_availability"`
-	ServiceID          *int64                    `json:"service_id"`
-	ServiceName        *string                   `json:"service_name"`
-	Note               string                    `json:"note"`
-	Status             models.PokeStatus         `json:"status"`
-	ExpiresAt          time.Time                 `json:"expires_at"`
-	RespondedAt        *time.Time                `json:"responded_at"`
-	CreatedAt          time.Time                 `json:"created_at"`
-	ConversationID     *int64                    `json:"conversation_id"`
+	ID                 int64                        `json:"id"`
+	WorkerID           int64                        `json:"worker_id"`
+	WorkerDisplayName  string                       `json:"worker_display_name"`
+	WorkerAvailability models.WorkerAvailability    `json:"worker_availability"`
+	ServiceBundle      *models.ServiceBundleSummary `json:"service_bundle"`
+	Note               string                       `json:"note"`
+	Status             models.PokeStatus            `json:"status"`
+	ExpiresAt          time.Time                    `json:"expires_at"`
+	RespondedAt        *time.Time                   `json:"responded_at"`
+	CreatedAt          time.Time                    `json:"created_at"`
+	ConversationID     *int64                       `json:"conversation_id"`
 }
 
 type sentPokeRow struct {
@@ -48,8 +61,7 @@ type sentPokeRow struct {
 	WorkerID           int64                     `db:"worker_id"`
 	WorkerDisplayName  string                    `db:"worker_display_name"`
 	WorkerAvailability models.WorkerAvailability `db:"worker_availability"`
-	ServiceID          *int64                    `db:"service_id"`
-	ServiceName        *string                   `db:"service_name"`
+	ServiceBundleID    *int64                    `db:"service_bundle_id"`
 	Note               string                    `db:"note"`
 	Status             models.PokeStatus         `db:"status"`
 	ExpiresAt          time.Time                 `db:"expires_at"`
@@ -65,15 +77,13 @@ func Index(r *web.Request) *web.Response {
 	rows, err := db.Table("pokes as p").
 		Join("users as w", "w.id", "=", "p.worker_id").
 		Join("sex_worker_profiles as swp", "swp.user_id", "=", "w.id").
-		LeftJoin("services as s", "s.id", "=", "p.service_id").
 		LeftJoin("conversations as c", "c.poke_id", "=", "p.id").
 		Select(
 			"p.id as id",
 			"p.worker_id as worker_id",
 			"w.display_name as worker_display_name",
 			"swp.availability as worker_availability",
-			"p.service_id as service_id",
-			"s.name as service_name",
+			"p.service_bundle_id as service_bundle_id",
 			"p.note as note",
 			"p.status as status",
 			"p.expires_at as expires_at",
@@ -98,6 +108,18 @@ func Index(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	bundleIDs := make([]int64, 0, len(rows))
+	for _, row := range rows {
+		if row.ServiceBundleID != nil {
+			bundleIDs = append(bundleIDs, *row.ServiceBundleID)
+		}
+	}
+
+	bundlesMap, err := actions.LoadServiceBundlesByID(r, bundleIDs)
+	if err != nil {
+		return web.Fail(err)
+	}
+
 	items := make([]SentPokeItem, 0, len(rows))
 	for _, row := range rows {
 		status := row.Status
@@ -105,13 +127,20 @@ func Index(r *web.Request) *web.Response {
 			status = models.PokeExpired
 		}
 
+		var bundle *models.ServiceBundleSummary
+		if row.ServiceBundleID != nil {
+			if loaded, ok := bundlesMap[*row.ServiceBundleID]; ok {
+				copyBundle := loaded
+				bundle = &copyBundle
+			}
+		}
+
 		items = append(items, SentPokeItem{
 			ID:                 row.ID,
 			WorkerID:           row.WorkerID,
 			WorkerDisplayName:  row.WorkerDisplayName,
 			WorkerAvailability: row.WorkerAvailability,
-			ServiceID:          row.ServiceID,
-			ServiceName:        row.ServiceName,
+			ServiceBundle:      bundle,
 			Note:               row.Note,
 			Status:             status,
 			ExpiresAt:          row.ExpiresAt,
@@ -138,7 +167,7 @@ func Store(r *web.Request) *web.Response {
 	}
 
 	user := models.CurrentUser(r)
-	if _, err := actions.SendPoke(r, user, workerID, form.ServiceID, form.Note); err != nil {
+	if _, err := actions.SendPoke(r, user, workerID, form.ServiceIDs, form.Note); err != nil {
 		switch {
 		case errors.Is(err, actions.ErrTargetWorkerNotFound):
 			return web.Abort(http.StatusNotFound)
@@ -148,8 +177,10 @@ func Store(r *web.Request) *web.Response {
 			return web.Invalid("note", "Your Poke note may not exceed 200 characters.")
 		case errors.Is(err, actions.ErrTargetWorkerUnavailable):
 			return web.Invalid("poke", "This Sex Worker is not currently Online and cannot receive new Pokes.")
-		case errors.Is(err, actions.ErrInvalidWorkerService):
-			return web.Invalid("service_id", "Please choose an active Service offered by this Sex Worker.")
+		case errors.Is(err, actions.ErrDuplicateBundleService):
+			return web.Invalid("service_ids", "Each Service can only be selected once.")
+		case errors.Is(err, actions.ErrInvalidBundleService), errors.Is(err, actions.ErrInvalidWorkerService):
+			return web.Invalid("service_ids", "Please choose active Services offered by this Sex Worker.")
 		case errors.Is(err, actions.ErrDuplicatePendingPoke):
 			return web.Invalid("poke", "You already have a pending Poke with this Sex Worker.")
 		case errors.Is(err, actions.ErrOpenConversationExists):

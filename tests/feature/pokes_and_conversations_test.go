@@ -14,6 +14,7 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/model"
+	"go.laravel.com/webtest"
 
 	"app/database/factories"
 	"app/events"
@@ -76,8 +77,8 @@ func TestPokeGuardsEligibilityAndDeclineCooldown(t *testing.T) {
 
 	client.ActingAs(&enjoyer).
 		PostJSON(fmt.Sprintf("/workers/%d/pokes", worker.ID), map[string]any{
-			"service_id": shortTime.ID,
-			"note":       "Hey there",
+			"service_ids": []int64{shortTime.ID},
+			"note":        "Hey there",
 		}).
 		AssertUnprocessable().
 		AssertInvalid("poke")
@@ -114,8 +115,8 @@ func TestPokeGuardsEligibilityAndDeclineCooldown(t *testing.T) {
 	tooLongNote := strings.Repeat("a", 201)
 	client.ActingAs(&enjoyer).
 		PostJSON(fmt.Sprintf("/workers/%d/pokes", worker.ID), map[string]any{
-			"service_id": shortTime.ID,
-			"note":       tooLongNote,
+			"service_ids": []int64{shortTime.ID},
+			"note":        tooLongNote,
 		}).
 		AssertUnprocessable().
 		AssertInvalid("note")
@@ -123,18 +124,18 @@ func TestPokeGuardsEligibilityAndDeclineCooldown(t *testing.T) {
 	// Service not offered by this Sex Worker is rejected.
 	client.ActingAs(&enjoyer).
 		PostJSON(fmt.Sprintf("/workers/%d/pokes", worker.ID), map[string]any{
-			"service_id": overnight.ID,
-			"note":       "Overnight?",
+			"service_ids": []int64{overnight.ID},
+			"note":        "Overnight?",
 		}).
 		AssertUnprocessable().
-		AssertInvalid("service_id")
+		AssertInvalid("service_ids")
 
 	// 5. Valid Poke with exactly 200 UTF-8 runes succeeds and broadcasts PokeCreated synchronously.
 	exactNote := strings.Repeat("é", 200)
 	client.ActingAs(&enjoyer).
 		Post(fmt.Sprintf("/workers/%d/pokes", worker.ID), url.Values{
-			"service_id": {fmt.Sprint(shortTime.ID)},
-			"note":       {exactNote},
+			"service_ids[]": {fmt.Sprint(shortTime.ID)},
+			"note":          {exactNote},
 		}).
 		AssertRedirect("/pokes")
 
@@ -148,6 +149,9 @@ func TestPokeGuardsEligibilityAndDeclineCooldown(t *testing.T) {
 	if poke.Status != models.PokePending {
 		t.Fatalf("poke status = %q, want pending", poke.Status)
 	}
+	if poke.ServiceBundleID == nil {
+		t.Fatalf("poke service_bundle_id is nil, want bundle id")
+	}
 
 	broadcasts.AssertBroadcasted(func(e events.PokeCreated, b broadcasttest.Broadcast) bool {
 		payload := b.Payload()
@@ -155,8 +159,15 @@ func TestPokeGuardsEligibilityAndDeclineCooldown(t *testing.T) {
 			len(b.Channels) == 1 &&
 			b.Channels[0] == broadcast.Private(fmt.Sprintf("users.%d", worker.ID)) &&
 			e.ID == poke.ID &&
+			e.ServiceBundle != nil &&
+			e.ServiceBundle.ID == *poke.ServiceBundleID &&
+			e.ServiceBundle.ListedTotalKES == 3500 &&
+			len(e.ServiceBundle.Items) == 1 &&
+			e.ServiceBundle.Items[0].ServiceID == shortTime.ID &&
+			e.ServiceBundle.Items[0].ServiceName == shortTime.Name &&
+			e.ServiceBundle.Items[0].ListedRateKES == 3500 &&
 			payload["display_name"] == "Kofi" &&
-			payload["service_name"] == shortTime.Name &&
+			payload["service_bundle"] != nil &&
 			payload["note"] == exactNote &&
 			payload["status"] == string(models.PokePending) &&
 			payload["email"] == nil
@@ -643,4 +654,279 @@ func TestConversationMessagingClosureBroadcastsAndChannelAuth(t *testing.T) {
 	}
 	denyChannel(client.ActingAs(&worker), fmt.Sprintf("private-conversations.%d", conv.ID))
 	denyChannel(client.ActingAs(&enjoyer), fmt.Sprintf("private-conversations.%d", conv.ID))
+}
+
+func TestPokeServiceBundlesMultiServiceOrderingValidationAndImmutability(t *testing.T) {
+	client, broadcasts := newReverbTestClient(t)
+	now := date.Now(client.Context()).UTC()
+
+	worker, profile := createSexWorkerFixture(t, client, workerFixtureOptions{
+		displayName: "Amina Bundles",
+		verified:    true,
+		withCover:   true,
+		rates: map[string]int{
+			"short-time": 3500,
+			"1-hour":     5000,
+			"overnight":  12000,
+		},
+	})
+	setWorkerOnlineDirect(t, client, &profile, -1.2921, 36.8219, now)
+
+	shortTime, err := factories.FindServiceBySlug(client.Context(), "short-time")
+	if err != nil {
+		t.Fatalf("find short-time: %v", err)
+	}
+	oneHour, err := factories.FindServiceBySlug(client.Context(), "1-hour")
+	if err != nil {
+		t.Fatalf("find 1-hour: %v", err)
+	}
+	overnight, err := factories.FindServiceBySlug(client.Context(), "overnight")
+	if err != nil {
+		t.Fatalf("find overnight: %v", err)
+	}
+	unoffered, err := factories.FindServiceBySlug(client.Context(), "companionship")
+	if err != nil {
+		t.Fatalf("find companionship: %v", err)
+	}
+	disabledOnProfile, err := factories.FindServiceBySlug(client.Context(), "massage")
+	if err != nil {
+		t.Fatalf("find massage: %v", err)
+	}
+	client.Create(factories.WorkerService.For(profile).For(disabledOnProfile), func(ws *models.WorkerService) {
+		ws.RateKES = 4500
+		ws.Active = false
+	})
+	inactiveCatalogSvc := client.Create(factories.Service.State(factories.InactiveService), func(s *models.Service) {
+		s.Name = "Archived Service"
+		s.Slug = "archived-service"
+		s.SortOrder = 5
+	})
+	client.Create(factories.WorkerService.For(profile).For(inactiveCatalogSvc), func(ws *models.WorkerService) {
+		ws.RateKES = 4000
+		ws.Active = true
+	})
+
+	enjoyerOmitted := client.Create(factories.User.State(factories.SexEnjoyer), func(u *models.User) {
+		u.DisplayName = "OmittedGuest"
+	})
+	enjoyerGeneral := client.Create(factories.User.State(factories.SexEnjoyer), func(u *models.User) {
+		u.DisplayName = "GeneralGuest"
+	})
+	enjoyerMulti := client.Create(factories.User.State(factories.SexEnjoyer), func(u *models.User) {
+		u.DisplayName = "MultiGuest"
+	})
+
+	// 1. Validation rejections on "service_ids" leave zero orphan service_bundles rows.
+	invalidPayloads := []struct {
+		name       string
+		serviceIDs []int64
+	}{
+		{name: "duplicate", serviceIDs: []int64{shortTime.ID, shortTime.ID}},
+		{name: "zero id", serviceIDs: []int64{0}},
+		{name: "negative id", serviceIDs: []int64{-4}},
+		{name: "inactive catalog service", serviceIDs: []int64{inactiveCatalogSvc.ID}},
+		{name: "disabled on worker profile", serviceIDs: []int64{disabledOnProfile.ID}},
+		{name: "service not offered by worker", serviceIDs: []int64{unoffered.ID}},
+		{name: "mix of valid and unoffered", serviceIDs: []int64{shortTime.ID, unoffered.ID}},
+	}
+	for _, tc := range invalidPayloads {
+		t.Run(tc.name, func(t *testing.T) {
+			client.ActingAs(&enjoyerMulti).
+				PostJSON(fmt.Sprintf("/workers/%d/pokes", worker.ID), map[string]any{
+					"service_ids": tc.serviceIDs,
+					"note":        "Invalid bundle attempt",
+				}).
+				AssertUnprocessable().
+				AssertInvalid("service_ids")
+		})
+	}
+	client.AssertDatabaseCount("service_bundles", 0)
+	client.AssertDatabaseCount("service_bundle_items", 0)
+
+	// 2a. General Poke with omitted service_ids creates zero service_bundles rows and broadcasts null service_bundle.
+	client.ActingAs(&enjoyerOmitted).
+		PostJSON(fmt.Sprintf("/workers/%d/pokes", worker.ID), map[string]any{
+			"note": "No service_ids key",
+		}).
+		AssertRedirect("/pokes")
+
+	client.AssertDatabaseCount("service_bundles", 0)
+
+	omittedPoke, err := model.Query[models.Poke]().
+		WhereEq("enjoyer_id", enjoyerOmitted.ID).
+		First(client.Context())
+	if err != nil {
+		t.Fatalf("load omitted poke: %v", err)
+	}
+	if omittedPoke.ServiceBundleID != nil {
+		t.Fatalf("omitted poke service_bundle_id = %v, want nil", *omittedPoke.ServiceBundleID)
+	}
+
+	broadcasts.AssertBroadcasted(func(e events.PokeCreated, b broadcasttest.Broadcast) bool {
+		payload := b.Payload()
+		return !b.Queued &&
+			e.ID == omittedPoke.ID &&
+			e.ServiceBundle == nil &&
+			payload["service_bundle"] == nil
+	})
+
+	// 2b. General Poke with empty service_ids creates zero service_bundles rows and broadcasts null service_bundle.
+	client.ActingAs(&enjoyerGeneral).
+		PostJSON(fmt.Sprintf("/workers/%d/pokes", worker.ID), map[string]any{
+			"service_ids": []int64{},
+			"note":        "Just saying hi",
+		}).
+		AssertRedirect("/pokes")
+
+	client.AssertDatabaseCount("service_bundles", 0)
+
+	generalPoke, err := model.Query[models.Poke]().
+		WhereEq("enjoyer_id", enjoyerGeneral.ID).
+		First(client.Context())
+	if err != nil {
+		t.Fatalf("load general poke: %v", err)
+	}
+	if generalPoke.ServiceBundleID != nil {
+		t.Fatalf("general poke service_bundle_id = %v, want nil", *generalPoke.ServiceBundleID)
+	}
+
+	broadcasts.AssertBroadcasted(func(e events.PokeCreated, b broadcasttest.Broadcast) bool {
+		payload := b.Payload()
+		return !b.Queued &&
+			e.ID == generalPoke.ID &&
+			e.ServiceBundle == nil &&
+			payload["service_bundle"] == nil
+	})
+
+	client.ActingAs(&enjoyerGeneral).
+		Get("/pokes").
+		AssertOK().
+		AssertInertia("Enjoyer/Pokes").
+		AssertPropCount("pokes", 1).
+		AssertProp("pokes.0.service_bundle", nil)
+
+	// 3. Multi-Service Poke submitted out of sort order is persisted and returned in deterministic order
+	// (sort_order ASC, name ASC, id ASC) with exact integer listed_total_kes sum.
+	client.ActingAs(&enjoyerMulti).
+		PostJSON(fmt.Sprintf("/workers/%d/pokes", worker.ID), map[string]any{
+			"service_ids": []int64{overnight.ID, shortTime.ID, oneHour.ID},
+			"note":        "Interested in a few options",
+		}).
+		AssertRedirect("/pokes")
+
+	client.AssertDatabaseCount("service_bundles", 1)
+	client.AssertDatabaseCount("service_bundle_items", 3)
+
+	multiPoke, err := model.Query[models.Poke]().
+		WhereEq("enjoyer_id", enjoyerMulti.ID).
+		First(client.Context())
+	if err != nil {
+		t.Fatalf("load multi poke: %v", err)
+	}
+	if multiPoke.ServiceBundleID == nil {
+		t.Fatalf("multi poke service_bundle_id is nil, want bundle id")
+	}
+	bundleID := *multiPoke.ServiceBundleID
+
+	// Seeded sort order: short-time (10), one-hour (20), overnight (30).
+	wantTotal := 3500 + 5000 + 12000
+	broadcasts.AssertBroadcasted(func(e events.PokeCreated, b broadcasttest.Broadcast) bool {
+		if b.Queued || e.ID != multiPoke.ID || e.ServiceBundle == nil {
+			return false
+		}
+		sb := e.ServiceBundle
+		return sb.ID == bundleID &&
+			sb.ListedTotalKES == wantTotal &&
+			len(sb.Items) == 3 &&
+			sb.Items[0].ServiceID == shortTime.ID &&
+			sb.Items[0].ServiceName == shortTime.Name &&
+			sb.Items[0].ListedRateKES == 3500 &&
+			sb.Items[1].ServiceID == oneHour.ID &&
+			sb.Items[1].ServiceName == oneHour.Name &&
+			sb.Items[1].ListedRateKES == 5000 &&
+			sb.Items[2].ServiceID == overnight.ID &&
+			sb.Items[2].ServiceName == overnight.Name &&
+			sb.Items[2].ListedRateKES == 12000
+	})
+
+	// Accept multi-Service Poke to open a Conversation.
+	client.ActingAs(&worker).
+		Post(fmt.Sprintf("/worker/pokes/%d/acceptance", multiPoke.ID), nil).
+		AssertOK().
+		AssertInertia("Conversations/Show")
+
+	conv, err := model.Query[models.Conversation]().
+		WhereEq("poke_id", multiPoke.ID).
+		First(client.Context())
+	if err != nil {
+		t.Fatalf("load conversation for multi poke: %v", err)
+	}
+
+	// 4. Immutability: Worker raises short-time rate, disables one-hour on profile, and admin deactivates overnight in catalog.
+	if _, err := db.Table("worker_services").
+		WhereEq("sex_worker_profile_id", profile.ID).
+		WhereEq("service_id", shortTime.ID).
+		Update(client.Context(), db.Values{"rate_kes": 9999}); err != nil {
+		t.Fatalf("update short-time rate: %v", err)
+	}
+	if _, err := db.Table("worker_services").
+		WhereEq("sex_worker_profile_id", profile.ID).
+		WhereEq("service_id", oneHour.ID).
+		Update(client.Context(), db.Values{"active": false}); err != nil {
+		t.Fatalf("disable one-hour worker service: %v", err)
+	}
+	if _, err := db.Table("services").
+		WhereEq("id", overnight.ID).
+		Update(client.Context(), db.Values{"active": false}); err != nil {
+		t.Fatalf("deactivate overnight catalog service: %v", err)
+	}
+
+	assertBundleProps := func(res *webtest.Response, prefix string) {
+		t.Helper()
+		res.AssertProp(prefix+".id", float64(bundleID)).
+			AssertProp(prefix+".listed_total_kes", float64(wantTotal)).
+			AssertPropCount(prefix+".items", 3).
+			AssertProp(prefix+".items.0.service_id", float64(shortTime.ID)).
+			AssertProp(prefix+".items.0.service_name", shortTime.Name).
+			AssertProp(prefix+".items.0.listed_rate_kes", float64(3500)).
+			AssertProp(prefix+".items.1.service_id", float64(oneHour.ID)).
+			AssertProp(prefix+".items.1.service_name", oneHour.Name).
+			AssertProp(prefix+".items.1.listed_rate_kes", float64(5000)).
+			AssertProp(prefix+".items.2.service_id", float64(overnight.ID)).
+			AssertProp(prefix+".items.2.service_name", overnight.Name).
+			AssertProp(prefix+".items.2.listed_rate_kes", float64(12000))
+	}
+
+	// Sent Pokes (Enjoyer/Pokes) still reflects original snapshotted rates and services.
+	sentRes := client.ActingAs(&enjoyerMulti).
+		Get("/pokes").
+		AssertOK().
+		AssertInertia("Enjoyer/Pokes").
+		AssertPropCount("pokes", 1)
+	assertBundleProps(sentRes, "pokes.0.service_bundle")
+
+	// Incoming Pokes (Worker/Pokes) still reflects original snapshotted rates (latest first: multiPoke is index 0, generalPoke is 1, omittedPoke is 2).
+	incomingRes := client.ActingAs(&worker).
+		Get("/worker/pokes").
+		AssertOK().
+		AssertInertia("Worker/Pokes").
+		AssertPropCount("pokes", 3).
+		AssertProp("pokes.1.service_bundle", nil).
+		AssertProp("pokes.2.service_bundle", nil)
+	assertBundleProps(incomingRes, "pokes.0.service_bundle")
+
+	// Conversation List (Conversations/Index) still reflects original snapshotted bundle.
+	convListRes := client.ActingAs(&enjoyerMulti).
+		Get("/conversations").
+		AssertOK().
+		AssertInertia("Conversations/Index").
+		AssertPropCount("conversations", 1)
+	assertBundleProps(convListRes, "conversations.0.service_bundle")
+
+	// Conversation Show header (Conversations/Show) still reflects original snapshotted bundle.
+	convShowRes := client.ActingAs(&worker).
+		Get(fmt.Sprintf("/conversations/%d", conv.ID)).
+		AssertOK().
+		AssertInertia("Conversations/Show")
+	assertBundleProps(convShowRes, "conversation.poke.service_bundle")
 }

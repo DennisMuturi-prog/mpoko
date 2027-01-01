@@ -3,6 +3,7 @@ import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react'
 
 import { LinkUpNavigationMap } from '@/components/LinkUpNavigationMap';
 import { SafetyActions } from '@/components/SafetyActions';
+import { ServiceBundleDisplay } from '@/components/ServiceBundleDisplay';
 import { AppShell } from '@/layouts/AppShell';
 import { getEcho, readXsrfToken } from '@/lib/echo';
 import { formatKes } from '@/lib/format';
@@ -195,7 +196,11 @@ export default function ConversationsShow({
         setIsWatchingLive(false);
     }, []);
 
-    const initialDefaults = resolveInitialService(services, initialConversation.poke.service_id, initialLinkUp);
+    const initialDefaults = resolveInitialService(
+        services,
+        initialConversation.poke.service_bundle?.items[0]?.service_id ?? null,
+        initialLinkUp,
+    );
 
     const messageForm = useForm<{ body: string }>({ body: '' });
     const proposeForm = useForm<{
@@ -978,7 +983,12 @@ export default function ConversationsShow({
                         <h1 className="text-base font-semibold text-white">{conversation.counterpart.display_name}</h1>
                         <p className="text-xs text-zinc-400">
                             {conversation.counterpart.role === 'sex_worker' ? 'Sex Worker' : 'Sex Enjoyer'}
-                            {conversation.poke.service_name ? ` · ${conversation.poke.service_name}` : ''}
+                            {conversation.poke.service_bundle && conversation.poke.service_bundle.items.length > 0 && (
+                                <>
+                                    {' · '}
+                                    <ServiceBundleDisplay bundle={conversation.poke.service_bundle} variant="compact" />
+                                </>
+                            )}
                         </p>
                     </div>
                     <SafetyActions
@@ -1034,14 +1044,20 @@ export default function ConversationsShow({
                     </div>
                 )}
 
-                {(conversation.poke.service_name || conversation.poke.note.trim() !== '') && (
-                    <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-3 text-xs">
+                {(conversation.poke.service_bundle !== null || conversation.poke.note.trim() !== '') && (
+                    <div className="space-y-2.5 rounded-xl border border-zinc-800 bg-zinc-950/70 p-3 text-xs">
                         <p className="font-medium text-zinc-300">
                             Opened from Poke
-                            {conversation.poke.service_name ? ` · ${conversation.poke.service_name}` : ''}
+                            {conversation.poke.service_bundle === null ? ' · General Poke' : ''}
                         </p>
+                        {conversation.poke.service_bundle !== null && (
+                            <ServiceBundleDisplay
+                                bundle={conversation.poke.service_bundle}
+                                className="border-zinc-800 bg-zinc-900/60"
+                            />
+                        )}
                         {conversation.poke.note.trim() !== '' && (
-                            <p className="mt-1 leading-5 text-zinc-400">{conversation.poke.note}</p>
+                            <p className="leading-5 text-zinc-400">{conversation.poke.note}</p>
                         )}
                     </div>
                 )}

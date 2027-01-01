@@ -46,10 +46,6 @@ type PokeEligibility struct {
 	CooldownEndsAt         *time.Time `json:"cooldown_ends_at"`
 }
 
-type workerServiceNameRow struct {
-	Name string `db:"name"`
-}
-
 func CheckPokeEligibility(ctx context.Context, enjoyerID, workerUserID int64, workerAvailability models.WorkerAvailability) (PokeEligibility, error) {
 	blocked, err := IsBlockedBetween(ctx, enjoyerID, workerUserID)
 	if err != nil {
@@ -145,7 +141,7 @@ func CheckPokeEligibility(ctx context.Context, enjoyerID, workerUserID int64, wo
 	}, nil
 }
 
-func SendPoke(ctx context.Context, enjoyer *models.User, workerUserID int64, serviceID *int64, note string) (models.Poke, error) {
+func SendPoke(ctx context.Context, enjoyer *models.User, workerUserID int64, serviceIDs []int64, note string) (models.Poke, error) {
 	if enjoyer == nil || !enjoyer.IsSexEnjoyer() || enjoyer.IsSuspended() {
 		return models.Poke{}, ErrPokeForbidden
 	}
@@ -190,27 +186,6 @@ func SendPoke(ctx context.Context, enjoyer *models.User, workerUserID int64, ser
 	}
 	if profile.Availability != models.AvailabilityOnline {
 		return models.Poke{}, ErrTargetWorkerUnavailable
-	}
-
-	var serviceName *string
-	if serviceID != nil {
-		svcRow, err := db.Table("worker_services as ws").
-			Join("services as s", "s.id", "=", "ws.service_id").
-			Select("s.name as name").
-			WhereEq("ws.sex_worker_profile_id", profile.ID).
-			WhereEq("ws.service_id", *serviceID).
-			WhereEq("ws.active", true).
-			WhereGt("ws.rate_kes", 0).
-			WhereEq("s.active", true).
-			First[workerServiceNameRow](ctx)
-		if err != nil {
-			if db.IsNotFound(err) {
-				return models.Poke{}, ErrInvalidWorkerService
-			}
-
-			return models.Poke{}, fmt.Errorf("validate target worker service: %w", err)
-		}
-		serviceName = &svcRow.Name
 	}
 
 	var created models.Poke
@@ -277,13 +252,25 @@ func SendPoke(ctx context.Context, enjoyer *models.User, workerUserID int64, ser
 			return ErrPokeDeclineCooldown
 		}
 
+		var serviceBundleID *int64
+		var serviceBundle *models.ServiceBundleSummary
+		if len(serviceIDs) > 0 {
+			bundle, summary, err := CreateServiceBundleInTx(ctx, target.ID, serviceIDs)
+			if err != nil {
+				return err
+			}
+			id := bundle.ID
+			serviceBundleID = &id
+			serviceBundle = &summary
+		}
+
 		created = models.Poke{
-			EnjoyerID: enjoyer.ID,
-			WorkerID:  target.ID,
-			ServiceID: serviceID,
-			Note:      trimmedNote,
-			Status:    models.PokePending,
-			ExpiresAt: now.Add(PokeExpiryDuration),
+			EnjoyerID:       enjoyer.ID,
+			WorkerID:        target.ID,
+			ServiceBundleID: serviceBundleID,
+			Note:            trimmedNote,
+			Status:          models.PokePending,
+			ExpiresAt:       now.Add(PokeExpiryDuration),
 		}
 		if err := model.Create(ctx, &created); err != nil {
 			return fmt.Errorf("create poke: %w", err)
@@ -311,8 +298,7 @@ func SendPoke(ctx context.Context, enjoyer *models.User, workerUserID int64, ser
 			RatingCount:               ratingAgg.Count,
 			CompletedLinkUpsCount:     stats.CompletedLinkUpsCount,
 			EnRouteCancellationsCount: stats.EnRouteCancellationsCount,
-			ServiceID:                 created.ServiceID,
-			ServiceName:               serviceName,
+			ServiceBundle:             serviceBundle,
 			Note:                      created.Note,
 			Status:                    created.Status,
 			ExpiresAt:                 created.ExpiresAt,

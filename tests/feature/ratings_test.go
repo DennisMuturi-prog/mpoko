@@ -431,8 +431,8 @@ func TestRatingAggregatesAcrossScanWorkerProfileAndPokes(t *testing.T) {
 	// events.PokeCreated broadcast payload AND GET /worker/pokes page props.
 	client.ActingAs(&enjoyerA).
 		Post(fmt.Sprintf("/workers/%d/pokes", unratedWorker.ID), url.Values{
-			"service_id": {fmt.Sprint(shortTime.ID)},
-			"note":       {"Hello, free tonight?"},
+			"service_ids[]": {fmt.Sprint(shortTime.ID)},
+			"note":          {"Hello, free tonight?"},
 		}).
 		AssertRedirect("/pokes")
 

@@ -1,6 +1,7 @@
 import { Link, router, usePage } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 
+import { ServiceBundleDisplay } from '@/components/ServiceBundleDisplay';
 import { AppShell } from '@/layouts/AppShell';
 import { getEcho } from '@/lib/echo';
 import type { PokeStatus, PokeUpdatedPayload, SentPokeItem, SharedProps } from '@/types/mpoko';
@@ -142,9 +143,9 @@ export default function EnjoyerPokes({ pokes: initialPokes }: Props) {
                                         >
                                             {poke.worker_display_name}
                                         </Link>
-                                        <p className="mt-0.5 text-xs text-zinc-400">
-                                            {poke.service_name ? `Service: ${poke.service_name}` : 'General Poke'}
-                                        </p>
+                                        {poke.service_bundle === null && (
+                                            <p className="mt-0.5 text-xs text-zinc-400">General Poke</p>
+                                        )}
                                     </div>
                                     <span
                                         className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${badge.className}`}
@@ -152,6 +153,8 @@ export default function EnjoyerPokes({ pokes: initialPokes }: Props) {
                                         {badge.label}
                                     </span>
                                 </div>
+
+                                {poke.service_bundle !== null && <ServiceBundleDisplay bundle={poke.service_bundle} />}
 
                                 {poke.note.trim() !== '' && (
                                     <p className="rounded-xl border border-zinc-800/80 bg-zinc-950/70 px-3 py-2 text-xs leading-5 text-zinc-200">

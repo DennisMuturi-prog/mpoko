@@ -1,6 +1,7 @@
 import { Link, usePage } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 
+import { ServiceBundleDisplay } from '@/components/ServiceBundleDisplay';
 import { AppShell } from '@/layouts/AppShell';
 import { getEcho } from '@/lib/echo';
 import type { ConversationClosedPayload, ConversationListItem, ConversationStatus, SharedProps } from '@/types/mpoko';
@@ -125,9 +126,17 @@ export default function ConversationsIndex({ conversations: initialConversations
                                             <p className="truncate text-sm font-semibold text-white">
                                                 {conv.counterpart_display_name}
                                             </p>
-                                            <p className="mt-0.5 text-[11px] text-zinc-400">
+                                            <p className="mt-0.5 truncate text-[11px] text-zinc-400">
                                                 {conv.counterpart_role === 'sex_worker' ? 'Sex Worker' : 'Sex Enjoyer'}
-                                                {conv.service_name ? ` · ${conv.service_name}` : ''}
+                                                {conv.service_bundle && conv.service_bundle.items.length > 0 && (
+                                                    <>
+                                                        {' · '}
+                                                        <ServiceBundleDisplay
+                                                            bundle={conv.service_bundle}
+                                                            variant="compact"
+                                                        />
+                                                    </>
+                                                )}
                                             </p>
                                         </div>
                                         <div className="flex shrink-0 flex-col items-end gap-1">

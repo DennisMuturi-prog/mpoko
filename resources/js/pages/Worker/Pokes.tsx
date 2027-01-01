@@ -2,6 +2,7 @@ import { Link, router, usePage } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 
 import { SafetyActions } from '@/components/SafetyActions';
+import { ServiceBundleDisplay } from '@/components/ServiceBundleDisplay';
 import { AppShell } from '@/layouts/AppShell';
 import { getEcho } from '@/lib/echo';
 import type { IncomingPokeItem, PokeCreatedPayload, PokeStatus, PokeUpdatedPayload, SharedProps } from '@/types/mpoko';
@@ -73,6 +74,7 @@ export default function WorkerPokes({ pokes: initialPokes }: Props) {
 
                 const incoming: IncomingPokeItem = {
                     ...payload,
+                    service_bundle: payload.service_bundle,
                     responded_at: null,
                     conversation_id: null,
                 };
@@ -176,9 +178,9 @@ export default function WorkerPokes({ pokes: initialPokes }: Props) {
                                             {poke.display_name}
                                             {poke.age > 0 ? `, ${poke.age}` : ''}
                                         </h2>
-                                        <p className="mt-0.5 text-xs text-zinc-400">
-                                            {poke.service_name ? `Interested in: ${poke.service_name}` : 'General Poke'}
-                                        </p>
+                                        {poke.service_bundle === null && (
+                                            <p className="mt-0.5 text-xs text-zinc-400">General Poke</p>
+                                        )}
                                     </div>
                                     <span
                                         className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${badge.className}`}
@@ -186,6 +188,8 @@ export default function WorkerPokes({ pokes: initialPokes }: Props) {
                                         {badge.label}
                                     </span>
                                 </div>
+
+                                {poke.service_bundle !== null && <ServiceBundleDisplay bundle={poke.service_bundle} />}
 
                                 <div className="grid grid-cols-3 gap-2 rounded-xl border border-zinc-800 bg-zinc-950/70 p-2.5 text-center">
                                     <div>

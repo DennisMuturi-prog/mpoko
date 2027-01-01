@@ -15,6 +15,7 @@ import (
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/model"
 
+	"app/actions"
 	"app/database/factories"
 	"app/events"
 	"app/jobs"
@@ -30,10 +31,27 @@ func openConversationFixture(
 ) models.Conversation {
 	t.Helper()
 
+	var bundleID *int64
+	if serviceID != nil {
+		bundle, _, err := actions.CreateServiceBundleInTx(client.Context(), worker.ID, []int64{*serviceID})
+		if err != nil {
+			b := client.Create(factories.ServiceBundle.For(worker, "worker"), func(sb *models.ServiceBundle) {
+				sb.ListedTotalKES = 0
+			})
+			client.Create(factories.ServiceBundleItem.For(b), func(item *models.ServiceBundleItem) {
+				item.ServiceID = *serviceID
+				item.ListedRateKES = 0
+			})
+			bundle = b
+		}
+		id := bundle.ID
+		bundleID = &id
+	}
+
 	poke := client.Create(
 		factories.Poke.For(enjoyer, "enjoyer").For(worker, "worker").State(factories.AcceptedPoke),
 		func(p *models.Poke) {
-			p.ServiceID = serviceID
+			p.ServiceBundleID = bundleID
 		},
 	)
 
@@ -316,8 +334,8 @@ func TestLinkUpConfirmationConcurrencyBusySideEffectsAndPokeExpiryWithoutCooldow
 	// Enjoyer3 sends a pending Poke to workerA while workerA is Online.
 	client.ActingAs(&enjoyer3).
 		Post(fmt.Sprintf("/workers/%d/pokes", workerA.ID), url.Values{
-			"service_id": {fmt.Sprint(shortTime.ID)},
-			"note":       {"Are you free now?"},
+			"service_ids[]": {fmt.Sprint(shortTime.ID)},
+			"note":          {"Are you free now?"},
 		}).
 		AssertRedirect("/pokes")
 
@@ -458,8 +476,8 @@ func TestLinkUpConfirmationConcurrencyBusySideEffectsAndPokeExpiryWithoutCooldow
 
 	client.ActingAs(&enjoyer3).
 		Post(fmt.Sprintf("/workers/%d/pokes", workerA.ID), url.Values{
-			"service_id": {fmt.Sprint(shortTime.ID)},
-			"note":       {"Poking again after you finished!"},
+			"service_ids[]": {fmt.Sprint(shortTime.ID)},
+			"note":          {"Poking again after you finished!"},
 		}).
 		AssertRedirect("/pokes")
 
@@ -759,8 +777,8 @@ func TestLinkUpFullLifecycleInvalidTransitionsCloseGuardAndCancellationMetrics(t
 
 	client.ActingAs(&enjoyer).
 		Post(fmt.Sprintf("/workers/%d/pokes", worker2.ID), url.Values{
-			"service_id": {fmt.Sprint(shortTime.ID)},
-			"note":       {"Hello Zainab"},
+			"service_ids[]": {fmt.Sprint(shortTime.ID)},
+			"note":          {"Hello Zainab"},
 		}).
 		AssertRedirect("/pokes")
 

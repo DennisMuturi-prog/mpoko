@@ -13,37 +13,35 @@ import (
 )
 
 type IncomingPokeItem struct {
-	ID                        int64             `json:"id"`
-	EnjoyerID                 int64             `json:"enjoyer_id"`
-	DisplayName               string            `json:"display_name"`
-	Age                       int               `json:"age"`
-	RatingAverage             *float64          `json:"rating_average"`
-	RatingCount               int               `json:"rating_count"`
-	CompletedLinkUpsCount     int               `json:"completed_link_ups_count"`
-	EnRouteCancellationsCount int               `json:"en_route_cancellations_count"`
-	ServiceID                 *int64            `json:"service_id"`
-	ServiceName               *string           `json:"service_name"`
-	Note                      string            `json:"note"`
-	Status                    models.PokeStatus `json:"status"`
-	ExpiresAt                 time.Time         `json:"expires_at"`
-	RespondedAt               *time.Time        `json:"responded_at"`
-	CreatedAt                 time.Time         `json:"created_at"`
-	ConversationID            *int64            `json:"conversation_id"`
+	ID                        int64                        `json:"id"`
+	EnjoyerID                 int64                        `json:"enjoyer_id"`
+	DisplayName               string                       `json:"display_name"`
+	Age                       int                          `json:"age"`
+	RatingAverage             *float64                     `json:"rating_average"`
+	RatingCount               int                          `json:"rating_count"`
+	CompletedLinkUpsCount     int                          `json:"completed_link_ups_count"`
+	EnRouteCancellationsCount int                          `json:"en_route_cancellations_count"`
+	ServiceBundle             *models.ServiceBundleSummary `json:"service_bundle"`
+	Note                      string                       `json:"note"`
+	Status                    models.PokeStatus            `json:"status"`
+	ExpiresAt                 time.Time                    `json:"expires_at"`
+	RespondedAt               *time.Time                   `json:"responded_at"`
+	CreatedAt                 time.Time                    `json:"created_at"`
+	ConversationID            *int64                       `json:"conversation_id"`
 }
 
 type incomingPokeRow struct {
-	ID             int64             `db:"id"`
-	EnjoyerID      int64             `db:"enjoyer_id"`
-	DisplayName    string            `db:"display_name"`
-	DateOfBirth    *time.Time        `db:"date_of_birth"`
-	ServiceID      *int64            `db:"service_id"`
-	ServiceName    *string           `db:"service_name"`
-	Note           string            `db:"note"`
-	Status         models.PokeStatus `db:"status"`
-	ExpiresAt      time.Time         `db:"expires_at"`
-	RespondedAt    *time.Time        `db:"responded_at"`
-	CreatedAt      time.Time         `db:"created_at"`
-	ConversationID *int64            `db:"conversation_id"`
+	ID              int64             `db:"id"`
+	EnjoyerID       int64             `db:"enjoyer_id"`
+	DisplayName     string            `db:"display_name"`
+	DateOfBirth     *time.Time        `db:"date_of_birth"`
+	ServiceBundleID *int64            `db:"service_bundle_id"`
+	Note            string            `db:"note"`
+	Status          models.PokeStatus `db:"status"`
+	ExpiresAt       time.Time         `db:"expires_at"`
+	RespondedAt     *time.Time        `db:"responded_at"`
+	CreatedAt       time.Time         `db:"created_at"`
+	ConversationID  *int64            `db:"conversation_id"`
 }
 
 func Index(r *web.Request) *web.Response {
@@ -52,15 +50,13 @@ func Index(r *web.Request) *web.Response {
 
 	rows, err := db.Table("pokes as p").
 		Join("users as e", "e.id", "=", "p.enjoyer_id").
-		LeftJoin("services as s", "s.id", "=", "p.service_id").
 		LeftJoin("conversations as c", "c.poke_id", "=", "p.id").
 		Select(
 			"p.id as id",
 			"p.enjoyer_id as enjoyer_id",
 			"e.display_name as display_name",
 			"e.date_of_birth as date_of_birth",
-			"p.service_id as service_id",
-			"s.name as service_name",
+			"p.service_bundle_id as service_bundle_id",
 			"p.note as note",
 			"p.status as status",
 			"p.expires_at as expires_at",
@@ -86,8 +82,12 @@ func Index(r *web.Request) *web.Response {
 	}
 
 	enjoyerIDs := make([]int64, 0, len(rows))
+	bundleIDs := make([]int64, 0, len(rows))
 	for _, row := range rows {
 		enjoyerIDs = append(enjoyerIDs, row.EnjoyerID)
+		if row.ServiceBundleID != nil {
+			bundleIDs = append(bundleIDs, *row.ServiceBundleID)
+		}
 	}
 
 	statsMap, err := actions.EnjoyerLinkUpStatsFor(r, enjoyerIDs)
@@ -96,6 +96,11 @@ func Index(r *web.Request) *web.Response {
 	}
 
 	ratingsMap, err := actions.RatingAggregatesForUsers(r, enjoyerIDs)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	bundlesMap, err := actions.LoadServiceBundlesByID(r, bundleIDs)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -112,6 +117,14 @@ func Index(r *web.Request) *web.Response {
 			age = models.AgeAt(*row.DateOfBirth, now)
 		}
 
+		var bundle *models.ServiceBundleSummary
+		if row.ServiceBundleID != nil {
+			if loaded, ok := bundlesMap[*row.ServiceBundleID]; ok {
+				copyBundle := loaded
+				bundle = &copyBundle
+			}
+		}
+
 		stats := statsMap[row.EnjoyerID]
 		ratingAgg := ratingsMap[row.EnjoyerID]
 		items = append(items, IncomingPokeItem{
@@ -123,8 +136,7 @@ func Index(r *web.Request) *web.Response {
 			RatingCount:               ratingAgg.Count,
 			CompletedLinkUpsCount:     stats.CompletedLinkUpsCount,
 			EnRouteCancellationsCount: stats.EnRouteCancellationsCount,
-			ServiceID:                 row.ServiceID,
-			ServiceName:               row.ServiceName,
+			ServiceBundle:             bundle,
 			Note:                      row.Note,
 			Status:                    status,
 			ExpiresAt:                 row.ExpiresAt,

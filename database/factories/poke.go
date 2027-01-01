@@ -36,3 +36,10 @@ func ExpiredPoke(fake *factory.Faker, poke *models.Poke) {
 	poke.ExpiresAt = now.Add(-time.Minute)
 	poke.RespondedAt = &now
 }
+
+func WithServiceBundle(bundle models.ServiceBundle) func(*factory.Faker, *models.Poke) {
+	return func(_ *factory.Faker, poke *models.Poke) {
+		id := bundle.ID
+		poke.ServiceBundleID = &id
+	}
+}

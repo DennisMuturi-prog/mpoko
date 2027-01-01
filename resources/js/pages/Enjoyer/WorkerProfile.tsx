@@ -1,5 +1,5 @@
 import { Link, useForm } from '@inertiajs/react';
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, useEffect, useState } from 'react';
 
 import { SafetyActions } from '@/components/SafetyActions';
 import { AppShell } from '@/layouts/AppShell';
@@ -42,20 +42,36 @@ function formatRatingDate(iso: string): string {
 
 export default function WorkerProfile({ worker, pokeEligibility, backToScanUrl }: Props) {
     const [activePhotoIndex, setActivePhotoIndex] = useState(0);
+    const [selectedServiceIds, setSelectedServiceIds] = useState<number[]>([]);
     const activePhoto = worker.gallery_photos[activePhotoIndex] ?? worker.gallery_photos[0] ?? null;
     const availability = availabilityBadge[worker.availability];
 
-    const pokeForm = useForm<{ service_id: string; note: string }>({
-        service_id: '',
+    useEffect(() => {
+        setSelectedServiceIds([]);
+        setActivePhotoIndex(0);
+    }, [worker.worker_id]);
+
+    const selectedServices = worker.services.filter((service) => selectedServiceIds.includes(service.service_id));
+    const selectedTotalKes = selectedServices.reduce((sum, service) => sum + service.rate_kes, 0);
+
+    const toggleService = (serviceId: number) => {
+        setSelectedServiceIds((current) =>
+            current.includes(serviceId) ? current.filter((id) => id !== serviceId) : [...current, serviceId],
+        );
+    };
+
+    const pokeForm = useForm<{ service_ids: number[]; note: string }>({
+        service_ids: [],
         note: '',
     });
 
-    const pokeErrors = pokeForm.errors as Partial<Record<'service_id' | 'note' | 'poke', string>>;
+    const pokeErrors = pokeForm.errors as Partial<Record<'service_ids' | 'note' | 'poke', string>>;
 
     const handleSendPoke = (event: FormEvent) => {
         event.preventDefault();
+        const orderedServiceIds = selectedServices.map((service) => service.service_id);
         pokeForm.transform((data) => ({
-            service_id: data.service_id === '' ? null : Number(data.service_id),
+            service_ids: orderedServiceIds,
             note: data.note,
         }));
         pokeForm.post(`/workers/${worker.worker_id}/pokes`, {
@@ -160,6 +176,121 @@ export default function WorkerProfile({ worker, pokeEligibility, backToScanUrl }
 
             <section className="rounded-2xl border border-zinc-800/80 bg-zinc-900/60 p-4">
                 <div className="space-y-1">
+                    <h2 className="text-sm font-semibold text-white">Services &amp; Listed KES Rates</h2>
+                    <p className="text-xs leading-5 text-zinc-400">
+                        Select Services to build a Service Bundle and see the calculated KES total. Listed Rates are
+                        starting points for negotiation in a Conversation. Payment is settled off-platform.
+                    </p>
+                </div>
+
+                {worker.services.length === 0 ? (
+                    <p className="mt-3 text-xs text-zinc-400">No active Services listed right now.</p>
+                ) : (
+                    <>
+                        <div
+                            aria-live="polite"
+                            className={`mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 transition ${
+                                selectedServices.length > 0
+                                    ? 'border-rose-500/40 bg-rose-500/10'
+                                    : 'border-zinc-800 bg-zinc-950/70'
+                            }`}
+                        >
+                            <div>
+                                <p className="text-[11px] font-medium tracking-wide text-zinc-400 uppercase">
+                                    Service Bundle Total
+                                </p>
+                                <p className="mt-0.5 text-xs text-zinc-200">
+                                    {selectedServices.length === 0
+                                        ? 'No Services selected'
+                                        : `${selectedServices.length} ${selectedServices.length === 1 ? 'Service' : 'Services'} selected`}
+                                </p>
+                            </div>
+                            <div className="flex items-center gap-2.5">
+                                <span
+                                    className={`text-sm font-semibold ${
+                                        selectedServices.length > 0 ? 'text-rose-200' : 'text-zinc-400'
+                                    }`}
+                                >
+                                    {formatKes(selectedTotalKes)}
+                                </span>
+                                {selectedServices.length > 0 && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setSelectedServiceIds([])}
+                                        className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-xs font-medium text-zinc-200 transition hover:border-zinc-600 hover:text-white"
+                                    >
+                                        Clear
+                                    </button>
+                                )}
+                            </div>
+                        </div>
+
+                        <ul className="mt-3 space-y-2.5">
+                            {worker.services.map((service) => {
+                                const isSelected = selectedServiceIds.includes(service.service_id);
+
+                                return (
+                                    <li key={service.service_id}>
+                                        <button
+                                            type="button"
+                                            aria-pressed={isSelected}
+                                            onClick={() => toggleService(service.service_id)}
+                                            className={`w-full rounded-xl border p-3 text-left transition ${
+                                                isSelected
+                                                    ? 'border-rose-500/60 bg-rose-500/10 ring-1 ring-rose-500/30'
+                                                    : 'border-zinc-800 bg-zinc-950/80 hover:border-zinc-700 hover:bg-zinc-950'
+                                            }`}
+                                        >
+                                            <div className="flex items-center justify-between gap-3">
+                                                <div className="flex min-w-0 items-center gap-2.5">
+                                                    <span
+                                                        aria-hidden="true"
+                                                        className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition ${
+                                                            isSelected
+                                                                ? 'border-rose-400 bg-rose-500 text-white'
+                                                                : 'border-zinc-700 bg-zinc-900'
+                                                        }`}
+                                                    >
+                                                        {isSelected && (
+                                                            <svg
+                                                                viewBox="0 0 12 12"
+                                                                fill="none"
+                                                                className="h-3 w-3"
+                                                                stroke="currentColor"
+                                                                strokeWidth={2}
+                                                            >
+                                                                <path
+                                                                    strokeLinecap="round"
+                                                                    strokeLinejoin="round"
+                                                                    d="M2.5 6.25L5 8.75L9.5 3.5"
+                                                                />
+                                                            </svg>
+                                                        )}
+                                                    </span>
+                                                    <span className="truncate text-sm font-medium text-white">
+                                                        {service.name}
+                                                    </span>
+                                                </div>
+                                                <span className="shrink-0 text-sm font-semibold text-rose-300">
+                                                    {formatKes(service.rate_kes)}
+                                                </span>
+                                            </div>
+                                            {service.note.trim() !== '' && (
+                                                <p className="mt-1.5 pl-6.5 text-xs leading-5 text-zinc-400">
+                                                    {service.note}
+                                                </p>
+                                            )}
+                                        </button>
+                                    </li>
+                                );
+                            })}
+                        </ul>
+                    </>
+                )}
+            </section>
+
+            <section className="rounded-2xl border border-zinc-800/80 bg-zinc-900/60 p-4">
+                <div className="space-y-1">
                     <h2 className="text-sm font-semibold text-white">Poke to Open a Conversation</h2>
                     <p className="text-xs leading-5 text-zinc-400">
                         Conversations open only after a Sex Worker accepts your Poke. Pokes expire automatically after
@@ -209,24 +340,38 @@ export default function WorkerProfile({ worker, pokeEligibility, backToScanUrl }
                             </p>
                         )}
 
-                        <div className="space-y-1.5">
-                            <label htmlFor="poke-service" className="block text-xs font-medium text-zinc-300">
-                                Service (optional)
-                            </label>
-                            <select
-                                id="poke-service"
-                                value={pokeForm.data.service_id}
-                                onChange={(e) => pokeForm.setData('service_id', e.target.value)}
-                                className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2.5 text-sm text-zinc-100 focus:border-rose-500 focus:outline-none"
-                            >
-                                <option value="">No specific Service — discuss in Conversation</option>
-                                {worker.services.map((service) => (
-                                    <option key={service.service_id} value={String(service.service_id)}>
-                                        {service.name} ({formatKes(service.rate_kes)})
-                                    </option>
-                                ))}
-                            </select>
-                            {pokeErrors.service_id && <p className="text-xs text-rose-300">{pokeErrors.service_id}</p>}
+                        <div className="space-y-1.5 rounded-xl border border-zinc-800 bg-zinc-950/80 p-3">
+                            <div className="flex items-center justify-between gap-2">
+                                <span className="text-[11px] font-medium tracking-wide text-zinc-400 uppercase">
+                                    Attached Service Bundle
+                                </span>
+                                {selectedServices.length > 0 && (
+                                    <span className="text-xs font-semibold text-rose-300">
+                                        {formatKes(selectedTotalKes)}
+                                    </span>
+                                )}
+                            </div>
+                            {selectedServices.length > 0 ? (
+                                <p className="text-xs leading-5 text-zinc-200">
+                                    {selectedServices.map((service) => service.name).join(' + ')}
+                                </p>
+                            ) : (
+                                <div className="space-y-0.5">
+                                    <p className="text-xs font-medium text-zinc-200">
+                                        General Poke &mdash; no Services selected
+                                    </p>
+                                    {worker.services.length > 0 && (
+                                        <p className="text-[11px] text-zinc-400">
+                                            Tap Services above to attach a Service Bundle to this Poke.
+                                        </p>
+                                    )}
+                                </div>
+                            )}
+                            {pokeErrors.service_ids && (
+                                <p role="alert" className="text-xs text-rose-300">
+                                    {pokeErrors.service_ids}
+                                </p>
+                            )}
                         </div>
 
                         <div className="space-y-1.5">
@@ -256,39 +401,6 @@ export default function WorkerProfile({ worker, pokeEligibility, backToScanUrl }
                             {pokeForm.processing ? 'Sending Poke...' : 'Send a Poke'}
                         </button>
                     </form>
-                )}
-            </section>
-
-            <section className="rounded-2xl border border-zinc-800/80 bg-zinc-900/60 p-4">
-                <div className="space-y-1">
-                    <h2 className="text-sm font-semibold text-white">Services &amp; Listed KES Rates</h2>
-                    <p className="text-xs text-zinc-400">
-                        Listed Rates are starting points for negotiation in a Conversation. Payment is settled
-                        off-platform.
-                    </p>
-                </div>
-
-                {worker.services.length === 0 ? (
-                    <p className="mt-3 text-xs text-zinc-400">No active Services listed right now.</p>
-                ) : (
-                    <ul className="mt-3 space-y-2.5">
-                        {worker.services.map((service) => (
-                            <li
-                                key={service.service_id}
-                                className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-3"
-                            >
-                                <div className="flex items-center justify-between gap-3">
-                                    <span className="text-sm font-medium text-white">{service.name}</span>
-                                    <span className="shrink-0 text-sm font-semibold text-rose-300">
-                                        {formatKes(service.rate_kes)}
-                                    </span>
-                                </div>
-                                {service.note.trim() !== '' && (
-                                    <p className="mt-1.5 text-xs leading-5 text-zinc-400">{service.note}</p>
-                                )}
-                            </li>
-                        ))}
-                    </ul>
                 )}
             </section>
 

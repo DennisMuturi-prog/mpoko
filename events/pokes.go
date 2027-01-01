@@ -10,21 +10,20 @@ import (
 )
 
 type PokeCreated struct {
-	ID                        int64             `json:"id"`
-	WorkerID                  int64             `json:"-"`
-	EnjoyerID                 int64             `json:"enjoyer_id"`
-	DisplayName               string            `json:"display_name"`
-	Age                       int               `json:"age"`
-	RatingAverage             *float64          `json:"rating_average"`
-	RatingCount               int               `json:"rating_count"`
-	CompletedLinkUpsCount     int               `json:"completed_link_ups_count"`
-	EnRouteCancellationsCount int               `json:"en_route_cancellations_count"`
-	ServiceID                 *int64            `json:"service_id"`
-	ServiceName               *string           `json:"service_name"`
-	Note                      string            `json:"note"`
-	Status                    models.PokeStatus `json:"status"`
-	ExpiresAt                 time.Time         `json:"expires_at"`
-	CreatedAt                 time.Time         `json:"created_at"`
+	ID                        int64                        `json:"id"`
+	WorkerID                  int64                        `json:"-"`
+	EnjoyerID                 int64                        `json:"enjoyer_id"`
+	DisplayName               string                       `json:"display_name"`
+	Age                       int                          `json:"age"`
+	RatingAverage             *float64                     `json:"rating_average"`
+	RatingCount               int                          `json:"rating_count"`
+	CompletedLinkUpsCount     int                          `json:"completed_link_ups_count"`
+	EnRouteCancellationsCount int                          `json:"en_route_cancellations_count"`
+	ServiceBundle             *models.ServiceBundleSummary `json:"service_bundle"`
+	Note                      string                       `json:"note"`
+	Status                    models.PokeStatus            `json:"status"`
+	ExpiresAt                 time.Time                    `json:"expires_at"`
+	CreatedAt                 time.Time                    `json:"created_at"`
 }
 
 func (e PokeCreated) BroadcastOn() []broadcast.Channel {

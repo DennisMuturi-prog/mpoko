@@ -405,8 +405,8 @@ func TestMutualBlockInvisibilityAcrossAllSurfaces(t *testing.T) {
 			}
 			client.ActingAs(&enjoyer).
 				PostJSON(fmt.Sprintf("/workers/%d/pokes", worker.ID), map[string]any{
-					"service_id": shortTime.ID,
-					"note":       "Trying after block",
+					"service_ids": []int64{shortTime.ID},
+					"note":        "Trying after block",
 				}).
 				AssertForbidden()
 			pokesAfter, err := model.Query[models.Poke]().Count(client.Context())
