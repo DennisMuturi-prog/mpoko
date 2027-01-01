@@ -1,39 +1,36 @@
 import { expect, test } from '@playwright/test';
 
 import {
+    configureWorkerProfile,
     createMobileContext,
-    createRunId,
+    getEnjoyerAccount,
+    getNearbyEnjoyerCoords,
+    getWorkerAccount,
+    getWorkerCoords,
     goOnlineFromWorkerDashboard,
-    NAIROBI_ENJOYER_COORDS,
-    NAIROBI_WORKER_COORDS,
-    registerAccount,
-    verifyWorkerAndCompleteProfile,
+    loginAccount,
     waitForChannelAuth,
 } from './helpers';
 
-test('core Link-Up loop: Verification, Scan, multi-Service Poke, negotiated bundled Link-Up, live location, arrival, and mutual Ratings', async ({
+test('core Link-Up loop: Scan, multi-Service Poke, negotiated bundled Link-Up, live location, arrival, and mutual Ratings', async ({
     browser,
 }) => {
-    const runId = createRunId('core');
-    const workerDisplayName = `Nia ${runId}`;
-    const enjoyerDisplayName = `Kobe ${runId}`;
-    const workerEmail = `worker-${runId}@example.com`;
-    const enjoyerEmail = `enjoyer-${runId}@example.com`;
+    const worker = getWorkerAccount(1);
+    const enjoyer = getEnjoyerAccount(1);
+    const workerDisplayName = worker.display_name;
+    const enjoyerDisplayName = enjoyer.display_name;
+    const workerCoords = getWorkerCoords(worker);
+    const enjoyerCoords = getNearbyEnjoyerCoords(worker);
 
-    const workerContext = await createMobileContext(browser, NAIROBI_WORKER_COORDS);
-    const enjoyerContext = await createMobileContext(browser, NAIROBI_ENJOYER_COORDS);
+    const workerContext = await createMobileContext(browser, workerCoords);
+    const enjoyerContext = await createMobileContext(browser, enjoyerCoords);
+    const workerPage = await workerContext.newPage();
+    const enjoyerPage = await enjoyerContext.newPage();
 
     try {
-        const workerPage = await workerContext.newPage();
-        const enjoyerPage = await enjoyerContext.newPage();
-
-        // 1. Sex Worker registers, completes Fake Verification, lists multiple Services + KES Rates + PNG cover, and goes Online.
-        await registerAccount(workerPage, {
-            role: 'sex_worker',
-            displayName: workerDisplayName,
-            email: workerEmail,
-        });
-        await verifyWorkerAndCompleteProfile(workerPage, {
+        // 1. Pre-verified Sex Worker signs in, configures bio + multiple Services & KES Rates, and goes Online.
+        await loginAccount(workerPage, worker);
+        await configureWorkerProfile(workerPage, {
             bio: 'Friendly outcall companionship around Nairobi.',
             services: [
                 { name: 'Short Time', rateKes: 3500 },
@@ -49,31 +46,32 @@ test('core Link-Up loop: Verification, Scan, multi-Service Poke, negotiated bund
         await workerPokesAuth;
         await expect(workerPage.getByRole('heading', { name: 'Incoming Pokes' })).toBeVisible();
 
-        // 2. Sex Enjoyer registers, runs Scan with nearby GPS, checks fuzzy map + privacy, opens profile, and sends bundled Poke.
-        await registerAccount(enjoyerPage, {
-            role: 'sex_enjoyer',
-            displayName: enjoyerDisplayName,
-            email: enjoyerEmail,
-        });
+        // 2. Sex Enjoyer signs in, runs Scan with nearby GPS, checks map-first UI + privacy, opens profile, and sends bundled Poke.
+        await loginAccount(enjoyerPage, enjoyer);
 
-        // Wait for initial auto-Scan (or trigger explicitly) to render results with approximate distance.
-        await expect(enjoyerPage.getByRole('heading', { name: 'Scan Nearby Sex Workers' })).toBeVisible();
-        const workerCard = enjoyerPage.locator('a', { hasText: workerDisplayName }).first();
-        await expect(workerCard).toBeVisible();
-        await expect(workerCard).toContainText(/km away/i);
-
-        // Verify exact Sex Worker GPS coordinates are NEVER leaked into the Scan DOM.
-        const scanDomText = await enjoyerPage.locator('body').innerText();
-        expect(scanDomText).not.toContain('-1.2921');
-        expect(scanDomText).not.toContain('36.8219');
-
-        // Verify Leaflet fuzzy zone overview map renders interactive zone circle(s).
+        // Wait for initial auto-Scan to enter the Map-First view with approximate zones.
+        await expect(enjoyerPage).toHaveURL(/\/scan\?.*lat=/);
         const fuzzyMap = enjoyerPage.locator('[aria-label="Fuzzy Scan overview map"]');
         await expect(fuzzyMap).toBeVisible();
         await expect(fuzzyMap.locator('.leaflet-interactive').first()).toBeVisible();
+        await expect(enjoyerPage.getByText(/Approximate locations/i)).toBeVisible();
 
-        // Open Sex Worker profile, check private Gallery image loaded and KES Rates displayed.
-        await workerCard.click();
+        // Tap the Sex Worker avatar marker on the map to reveal the docked preview card with approximate distance.
+        const workerMarker = fuzzyMap.getByRole('button', { name: new RegExp(workerDisplayName) });
+        await expect(workerMarker).toBeVisible();
+        await workerMarker.click();
+
+        const previewCard = enjoyerPage.getByRole('region', { name: `${workerDisplayName} preview` });
+        await expect(previewCard).toBeVisible();
+        await expect(previewCard).toContainText(/km away/i);
+
+        // Verify exact Sex Worker GPS coordinates are NEVER leaked into the Scan DOM.
+        const scanDomText = await enjoyerPage.locator('body').innerText();
+        expect(scanDomText).not.toContain(String(workerCoords.latitude));
+        expect(scanDomText).not.toContain(String(workerCoords.longitude));
+
+        // Open Sex Worker profile from the docked preview card, check above-the-fold priority (Poke, rating, gallery strip, Services & KES Rates).
+        await previewCard.getByRole('link', { name: 'View Profile' }).click();
         await expect(enjoyerPage).toHaveURL(/\/workers\/\d+/);
         const workerProfileUrl = enjoyerPage.url();
         await expect(enjoyerPage.getByRole('heading', { name: new RegExp(workerDisplayName) })).toBeVisible();
@@ -82,13 +80,39 @@ test('core Link-Up loop: Verification, Scan, multi-Service Poke, negotiated bund
         await expect(enjoyerPage.getByText('KES 5,000', { exact: true })).toBeVisible();
         await expect(enjoyerPage.locator('#poke-service')).toHaveCount(0);
 
+        const profileOverview = enjoyerPage.getByRole('region', { name: 'Profile overview' });
+        const topPokeBtn = profileOverview.getByRole('button', { name: /^Poke/ });
+        await expect(topPokeBtn).toBeVisible();
+        const servicesSection = enjoyerPage.getByRole('region', { name: 'Services and Listed KES Rates' });
+        await expect(servicesSection).toBeVisible();
+
+        // Bottom primary nav is hidden on profile detail view to reclaim vertical space, and sticky Poke bar stays hidden until Services are selected.
+        await expect(enjoyerPage.locator('nav[aria-label="Primary navigation"]')).toHaveCount(0);
+        const stickyBundleBar = enjoyerPage.getByRole('region', { name: 'Selected Service Bundle' });
+        await expect(stickyBundleBar).toHaveCount(0);
+
+        // Confirm Poke CTA and Services section are immediately visible above the fold on mobile (390x844).
+        const topPokeBox = await topPokeBtn.boundingBox();
+        const servicesBox = await servicesSection.boundingBox();
+        expect(topPokeBox).not.toBeNull();
+        expect(servicesBox).not.toBeNull();
+        expect(topPokeBox!.y + topPokeBox!.height).toBeLessThan(844);
+        expect(servicesBox!.y).toBeLessThan(500);
+
         const galleryImg = enjoyerPage.locator(`img[alt^="${workerDisplayName} Gallery photo"]`).first();
         await expect(galleryImg).toBeVisible();
         await expect
             .poll(async () => galleryImg.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0))
             .toBe(true);
 
-        // Select Short Time + Massage directly in Services & Listed KES Rates, verify live total, test Clear, then re-select.
+        // Tap the Gallery strip photo to expand the full-screen Gallery viewer, then close it.
+        await enjoyerPage.getByRole('button', { name: 'View Gallery photo 1' }).click();
+        const galleryViewer = enjoyerPage.getByRole('dialog', { name: `${workerDisplayName} Gallery viewer` });
+        await expect(galleryViewer).toBeVisible();
+        await galleryViewer.getByRole('button', { name: 'Close Gallery' }).click();
+        await expect(galleryViewer).toHaveCount(0);
+
+        // Select Short Time + Massage directly in Services & Listed KES Rates -> progressive sticky Poke bar appears with total + Clear.
         const profileServicePicker = enjoyerPage.getByRole('group', { name: 'Select Services' });
         const profileShortTimeBtn = profileServicePicker.getByRole('button', { name: /Short Time/ });
         const profileMassageBtn = profileServicePicker.getByRole('button', { name: /Massage/ });
@@ -97,26 +121,49 @@ test('core Link-Up loop: Verification, Scan, multi-Service Poke, negotiated bund
         await profileMassageBtn.click();
         await expect(profileMassageBtn).toHaveAttribute('aria-pressed', 'true');
         await expect(enjoyerPage.getByText('2 Services selected')).toBeVisible();
-        await expect(enjoyerPage.getByText('KES 6,000', { exact: true }).first()).toBeVisible();
+        await expect(stickyBundleBar).toBeVisible();
+        await expect(stickyBundleBar).toContainText('2 Services');
+        await expect(stickyBundleBar).toContainText('KES 6,000');
 
-        await enjoyerPage.getByRole('button', { name: 'Clear', exact: true }).click();
+        await stickyBundleBar.getByRole('button', { name: 'Clear', exact: true }).click();
         await expect(profileShortTimeBtn).toHaveAttribute('aria-pressed', 'false');
         await expect(profileMassageBtn).toHaveAttribute('aria-pressed', 'false');
+        await expect(stickyBundleBar).toHaveCount(0);
         await expect(enjoyerPage.getByText('No Services selected', { exact: true })).toBeVisible();
         await expect(enjoyerPage.getByText('KES 0', { exact: true })).toBeVisible();
-        await expect(enjoyerPage.getByText(/General Poke/)).toBeVisible();
 
+        // Opening Poke dialog from top Poke button with no Services selected shows General Poke option.
+        await topPokeBtn.click();
+        const pokeDialog = enjoyerPage.getByRole('dialog', { name: `Poke ${workerDisplayName}` });
+        await expect(pokeDialog).toBeVisible();
+        await expect(pokeDialog.getByText('General Poke — no Services selected')).toBeVisible();
+        await pokeDialog.getByRole('button', { name: 'Cancel' }).click();
+        await expect(pokeDialog).toHaveCount(0);
+
+        // Select Short Time on profile -> open Poke dialog from sticky bar -> add Massage directly inside the Poke dialog.
         await profileShortTimeBtn.click();
         await expect(profileShortTimeBtn).toHaveAttribute('aria-pressed', 'true');
-        await profileMassageBtn.click();
-        await expect(profileMassageBtn).toHaveAttribute('aria-pressed', 'true');
-        await expect(enjoyerPage.getByText('2 Services selected')).toBeVisible();
-        await expect(enjoyerPage.getByText('KES 6,000', { exact: true }).first()).toBeVisible();
+        await expect(enjoyerPage.getByText('1 Service selected')).toBeVisible();
+        await expect(stickyBundleBar).toBeVisible();
 
-        // Send bundled Poke with note (redirects to /pokes with live Pending status).
-        await enjoyerPage.fill('#poke-note', 'Hi, free around Kilimani this evening?');
+        await stickyBundleBar.getByRole('button', { name: /^Poke/ }).click();
+        await expect(pokeDialog).toBeVisible();
+        const modalServicePicker = pokeDialog.getByRole('group', { name: 'Select Services for Poke' });
+        await expect(modalServicePicker.getByRole('button', { name: /Short Time/ })).toHaveAttribute(
+            'aria-pressed',
+            'true',
+        );
+        await modalServicePicker.getByRole('button', { name: /Massage/ }).click();
+        await expect(modalServicePicker.getByRole('button', { name: /Massage/ })).toHaveAttribute(
+            'aria-pressed',
+            'true',
+        );
+        await expect(pokeDialog).toContainText('Short Time + Massage');
+        await expect(pokeDialog).toContainText('KES 6,000');
+
+        await pokeDialog.locator('#poke-note').fill('Hi, free around Kilimani this evening?');
         const enjoyerPokesAuth = waitForChannelAuth(enjoyerPage, 'private-users.');
-        await enjoyerPage.getByRole('button', { name: 'Send a Poke' }).click();
+        await pokeDialog.getByRole('button', { name: 'Send a Poke' }).click();
         await expect(enjoyerPage).toHaveURL(/\/pokes$/);
         await enjoyerPokesAuth;
         const sentPokeItem = enjoyerPage.locator('li', { hasText: workerDisplayName }).first();
@@ -211,17 +258,20 @@ test('core Link-Up loop: Verification, Scan, multi-Service Poke, negotiated bund
         await expect(workerLinkUpSection.getByText(/Link-Up confirmed!/)).toBeVisible();
         await expect(enjoyerLinkUpSection.getByText(/Link-Up confirmed!/)).toBeVisible();
 
-        // Verify the Worker Profile Service Bundle calculator still works while the Sex Worker is Busy (Poke form unavailable).
+        // Verify the Worker Profile Service Bundle calculator still works while the Sex Worker is Busy (Poke CTA unavailable).
         const busyProfilePage = await enjoyerContext.newPage();
         try {
             await busyProfilePage.goto(workerProfileUrl);
             await expect(busyProfilePage.getByText('Busy', { exact: true })).toBeVisible();
+            await expect(busyProfilePage.getByRole('button', { name: /^Poke/ })).toHaveCount(0);
             await expect(busyProfilePage.getByRole('button', { name: 'Send a Poke' })).toHaveCount(0);
             const busyPicker = busyProfilePage.getByRole('group', { name: 'Select Services' });
             await busyPicker.getByRole('button', { name: /Short Time/ }).click();
             await busyPicker.getByRole('button', { name: /1 Hour/ }).click();
             await expect(busyProfilePage.getByText('2 Services selected')).toBeVisible();
             await expect(busyProfilePage.getByText('KES 8,500', { exact: true })).toBeVisible();
+            await expect(busyProfilePage.getByRole('region', { name: 'Selected Service Bundle' })).toHaveCount(0);
+            await expect(busyProfilePage.getByRole('button', { name: 'Clear', exact: true })).toBeVisible();
         } finally {
             await busyProfilePage.close();
         }

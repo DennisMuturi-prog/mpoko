@@ -3,8 +3,7 @@ import { useEffect, useState } from 'react';
 
 import { SafetyActions } from '@/components/SafetyActions';
 import { ServiceBundleDisplay } from '@/components/ServiceBundleDisplay';
-import { AppShell } from '@/layouts/AppShell';
-import { getEcho } from '@/lib/echo';
+import { getEcho, isEchoConnected } from '@/lib/echo';
 import type { IncomingPokeItem, PokeCreatedPayload, PokeStatus, PokeUpdatedPayload, SharedProps } from '@/types/mpoko';
 
 interface Props {
@@ -44,7 +43,8 @@ function formatTime(iso: string): string {
 }
 
 export default function WorkerPokes({ pokes: initialPokes }: Props) {
-    const { props } = usePage<SharedProps>();
+    const { props } = usePage<SharedProps & { errors?: Record<string, string> }>();
+    const pokeError = props.errors?.poke;
     const userId = props.auth.user?.id ?? null;
     const [pokes, setPokes] = useState<IncomingPokeItem[]>(initialPokes);
     const [busyAction, setBusyAction] = useState<{ id: number; type: 'accept' | 'decline' } | null>(null);
@@ -67,6 +67,7 @@ export default function WorkerPokes({ pokes: initialPokes }: Props) {
         const channel = echo.private(channelName);
 
         channel.listen('PokeCreated', (payload: PokeCreatedPayload) => {
+            router.flushAll();
             setPokes((current) => {
                 if (current.some((item) => item.id === payload.id)) {
                     return current;
@@ -83,6 +84,7 @@ export default function WorkerPokes({ pokes: initialPokes }: Props) {
         });
 
         channel.listen('PokeUpdated', (payload: PokeUpdatedPayload) => {
+            router.flushAll();
             setPokes((current) =>
                 current.map((poke) =>
                     poke.id === payload.id
@@ -103,6 +105,90 @@ export default function WorkerPokes({ pokes: initialPokes }: Props) {
             echo.leave(channelName);
         };
     }, [userId]);
+
+    useEffect(() => {
+        if (!userId || typeof window === 'undefined') {
+            return;
+        }
+
+        let reloading = false;
+        const reloadPokes = () => {
+            if (reloading || document.visibilityState !== 'visible') {
+                return;
+            }
+            reloading = true;
+            router.reload({
+                only: ['pokes'],
+                onFinish: () => {
+                    reloading = false;
+                },
+            });
+        };
+
+        const handleVisibilityChange = () => {
+            if (document.visibilityState === 'visible') {
+                reloadPokes();
+            }
+        };
+
+        window.addEventListener('focus', reloadPokes);
+        document.addEventListener('visibilitychange', handleVisibilityChange);
+
+        const interval = window.setInterval(() => {
+            if (!isEchoConnected()) {
+                reloadPokes();
+            }
+        }, 4000);
+
+        return () => {
+            window.removeEventListener('focus', reloadPokes);
+            document.removeEventListener('visibilitychange', handleVisibilityChange);
+            window.clearInterval(interval);
+        };
+    }, [userId]);
+
+    useEffect(() => {
+        if (typeof window === 'undefined') {
+            return;
+        }
+
+        const expiryTimes = pokes
+            .filter((poke) => poke.status === 'pending')
+            .map((poke) => Date.parse(poke.expires_at))
+            .filter((ms) => !Number.isNaN(ms));
+        if (expiryTimes.length === 0) {
+            return;
+        }
+
+        const earliestMs = Math.min(...expiryTimes);
+        const delayMs = Math.min(Math.max(0, earliestMs - Date.now()), 2_147_483_647);
+
+        const timer = window.setTimeout(() => {
+            const nowMs = Date.now();
+            router.flushAll();
+            setPokes((current) =>
+                current.map((poke) => {
+                    if (poke.status !== 'pending') {
+                        return poke;
+                    }
+                    const exp = Date.parse(poke.expires_at);
+                    if (Number.isNaN(exp) || exp > nowMs) {
+                        return poke;
+                    }
+
+                    return {
+                        ...poke,
+                        status: 'expired',
+                        responded_at: poke.responded_at ?? poke.expires_at,
+                    };
+                }),
+            );
+        }, delayMs);
+
+        return () => {
+            window.clearTimeout(timer);
+        };
+    }, [pokes]);
 
     const handleAccept = (pokeId: number) => {
         setBusyAction({ id: pokeId, type: 'accept' });
@@ -131,7 +217,7 @@ export default function WorkerPokes({ pokes: initialPokes }: Props) {
     const pendingCount = pokes.filter((p) => p.status === 'pending').length;
 
     return (
-        <AppShell title="Incoming Pokes">
+        <>
             <section className="rounded-2xl border border-zinc-800/80 bg-zinc-900/60 p-4">
                 <div className="flex items-center justify-between gap-2">
                     <div>
@@ -146,6 +232,15 @@ export default function WorkerPokes({ pokes: initialPokes }: Props) {
                 </div>
             </section>
 
+            {pokeError && (
+                <div
+                    role="alert"
+                    className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs leading-5 text-rose-200"
+                >
+                    {pokeError}
+                </div>
+            )}
+
             {pokes.length === 0 ? (
                 <section className="rounded-2xl border border-zinc-800/80 bg-zinc-900/60 p-6 text-center">
                     <p className="text-sm font-medium text-zinc-200">No incoming Pokes yet</p>
@@ -155,6 +250,8 @@ export default function WorkerPokes({ pokes: initialPokes }: Props) {
                     </p>
                     <Link
                         href="/worker"
+                        prefetch={['hover', 'click']}
+                        cacheFor={['10s', '30s']}
                         className="mt-4 inline-flex items-center justify-center rounded-xl bg-rose-500 px-4 py-2 text-xs font-semibold text-white transition hover:bg-rose-400"
                     >
                         Sex Worker Dashboard
@@ -261,6 +358,8 @@ export default function WorkerPokes({ pokes: initialPokes }: Props) {
                                     <div className="border-t border-zinc-800/80 pt-3">
                                         <Link
                                             href={`/conversations/${poke.conversation_id}`}
+                                            prefetch={['hover', 'click']}
+                                            cacheFor={['10s', '30s']}
                                             className="inline-flex w-full items-center justify-center rounded-xl bg-rose-500 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-rose-400"
                                         >
                                             Open Conversation
@@ -272,6 +371,6 @@ export default function WorkerPokes({ pokes: initialPokes }: Props) {
                     })}
                 </ul>
             )}
-        </AppShell>
+        </>
     );
 }

@@ -1,7 +1,6 @@
 import { router, useForm, usePage } from '@inertiajs/react';
 import { type FormEvent, useState } from 'react';
 
-import { AppShell } from '@/layouts/AppShell';
 import type {
     AdminPendingVerificationItem,
     AdminReportItem,
@@ -538,232 +537,226 @@ export default function Console({
     }
 
     return (
-        <AppShell title="Admin Moderation Console" wide>
-            <section className="space-y-4">
-                <div className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4">
-                    <h1 className="text-lg font-semibold text-white">Moderation Console</h1>
-                    <p className="mt-1 text-xs text-zinc-400">
-                        Review safety Reports, record manual Sex Worker Verification overrides, and manage the platform
-                        Service catalog.
-                    </p>
+        <section className="space-y-4">
+            <div className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4">
+                <h1 className="text-lg font-semibold text-white">Moderation Console</h1>
+                <p className="mt-1 text-xs text-zinc-400">
+                    Review safety Reports, record manual Sex Worker Verification overrides, and manage the platform
+                    Service catalog.
+                </p>
 
-                    <div role="tablist" aria-label="Admin moderation sections" className="mt-4 grid grid-cols-3 gap-2">
-                        <button
-                            type="button"
-                            role="tab"
-                            aria-selected={activeTab === 'reports'}
-                            onClick={() => setActiveTab('reports')}
-                            className={`rounded-xl border px-3 py-2 text-xs font-semibold transition ${
-                                activeTab === 'reports'
-                                    ? 'border-rose-500/40 bg-rose-500/15 text-rose-200'
-                                    : 'border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:text-zinc-100'
-                            }`}
-                        >
-                            Reports ({openReports.length})
-                        </button>
-                        <button
-                            type="button"
-                            role="tab"
-                            aria-selected={activeTab === 'verifications'}
-                            onClick={() => setActiveTab('verifications')}
-                            className={`rounded-xl border px-3 py-2 text-xs font-semibold transition ${
-                                activeTab === 'verifications'
-                                    ? 'border-rose-500/40 bg-rose-500/15 text-rose-200'
-                                    : 'border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:text-zinc-100'
-                            }`}
-                        >
-                            Verification ({pendingVerifications.length})
-                        </button>
-                        <button
-                            type="button"
-                            role="tab"
-                            aria-selected={activeTab === 'services'}
-                            onClick={() => setActiveTab('services')}
-                            className={`rounded-xl border px-3 py-2 text-xs font-semibold transition ${
-                                activeTab === 'services'
-                                    ? 'border-rose-500/40 bg-rose-500/15 text-rose-200'
-                                    : 'border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:text-zinc-100'
-                            }`}
-                        >
-                            Service Catalog ({services.length})
-                        </button>
+                <div role="tablist" aria-label="Admin moderation sections" className="mt-4 grid grid-cols-3 gap-2">
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected={activeTab === 'reports'}
+                        onClick={() => setActiveTab('reports')}
+                        className={`rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+                            activeTab === 'reports'
+                                ? 'border-rose-500/40 bg-rose-500/15 text-rose-200'
+                                : 'border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:text-zinc-100'
+                        }`}
+                    >
+                        Reports ({openReports.length})
+                    </button>
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected={activeTab === 'verifications'}
+                        onClick={() => setActiveTab('verifications')}
+                        className={`rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+                            activeTab === 'verifications'
+                                ? 'border-rose-500/40 bg-rose-500/15 text-rose-200'
+                                : 'border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:text-zinc-100'
+                        }`}
+                    >
+                        Verification ({pendingVerifications.length})
+                    </button>
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected={activeTab === 'services'}
+                        onClick={() => setActiveTab('services')}
+                        className={`rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+                            activeTab === 'services'
+                                ? 'border-rose-500/40 bg-rose-500/15 text-rose-200'
+                                : 'border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:text-zinc-100'
+                        }`}
+                    >
+                        Service Catalog ({services.length})
+                    </button>
+                </div>
+            </div>
+
+            {activeTab === 'reports' && (
+                <div className="space-y-6">
+                    <div className="space-y-3">
+                        <h2 className="text-sm font-semibold text-white">Open Reports Queue</h2>
+                        {openReports.length === 0 ? (
+                            <p className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-6 text-center text-sm text-zinc-400">
+                                No open Reports awaiting moderation.
+                            </p>
+                        ) : (
+                            <div className="space-y-3">
+                                {openReports.map((report) => (
+                                    <OpenReportCard key={report.id} report={report} currentAdminId={currentAdminId} />
+                                ))}
+                            </div>
+                        )}
+                    </div>
+
+                    <div className="space-y-3">
+                        <h2 className="text-sm font-semibold text-white">Recently Handled Reports</h2>
+                        {recentHandledReports.length === 0 ? (
+                            <p className="rounded-2xl border border-zinc-800/80 bg-zinc-900/30 p-4 text-center text-xs text-zinc-500">
+                                No Reports have been resolved or dismissed yet.
+                            </p>
+                        ) : (
+                            <div className="space-y-2.5">
+                                {recentHandledReports.map((report) => (
+                                    <HandledReportCard
+                                        key={report.id}
+                                        report={report}
+                                        currentAdminId={currentAdminId}
+                                    />
+                                ))}
+                            </div>
+                        )}
+                    </div>
+
+                    <div className="space-y-3">
+                        <h2 className="text-sm font-semibold text-white">
+                            Suspended Accounts ({suspendedUsers.length})
+                        </h2>
+                        {suspendedUsers.length === 0 ? (
+                            <p className="rounded-2xl border border-zinc-800/80 bg-zinc-900/30 p-4 text-center text-xs text-zinc-500">
+                                No accounts are currently suspended.
+                            </p>
+                        ) : (
+                            <div className="space-y-2.5">
+                                {suspendedUsers.map((account) => (
+                                    <SuspendedAccountRow key={account.id} account={account} />
+                                ))}
+                            </div>
+                        )}
                     </div>
                 </div>
+            )}
 
-                {activeTab === 'reports' && (
-                    <div className="space-y-6">
-                        <div className="space-y-3">
-                            <h2 className="text-sm font-semibold text-white">Open Reports Queue</h2>
-                            {openReports.length === 0 ? (
-                                <p className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-6 text-center text-sm text-zinc-400">
-                                    No open Reports awaiting moderation.
-                                </p>
-                            ) : (
-                                <div className="space-y-3">
-                                    {openReports.map((report) => (
-                                        <OpenReportCard
-                                            key={report.id}
-                                            report={report}
-                                            currentAdminId={currentAdminId}
-                                        />
-                                    ))}
-                                </div>
-                            )}
-                        </div>
-
-                        <div className="space-y-3">
-                            <h2 className="text-sm font-semibold text-white">Recently Handled Reports</h2>
-                            {recentHandledReports.length === 0 ? (
-                                <p className="rounded-2xl border border-zinc-800/80 bg-zinc-900/30 p-4 text-center text-xs text-zinc-500">
-                                    No Reports have been resolved or dismissed yet.
-                                </p>
-                            ) : (
-                                <div className="space-y-2.5">
-                                    {recentHandledReports.map((report) => (
-                                        <HandledReportCard
-                                            key={report.id}
-                                            report={report}
-                                            currentAdminId={currentAdminId}
-                                        />
-                                    ))}
-                                </div>
-                            )}
-                        </div>
-
-                        <div className="space-y-3">
-                            <h2 className="text-sm font-semibold text-white">
-                                Suspended Accounts ({suspendedUsers.length})
-                            </h2>
-                            {suspendedUsers.length === 0 ? (
-                                <p className="rounded-2xl border border-zinc-800/80 bg-zinc-900/30 p-4 text-center text-xs text-zinc-500">
-                                    No accounts are currently suspended.
-                                </p>
-                            ) : (
-                                <div className="space-y-2.5">
-                                    {suspendedUsers.map((account) => (
-                                        <SuspendedAccountRow key={account.id} account={account} />
-                                    ))}
-                                </div>
-                            )}
-                        </div>
+            {activeTab === 'verifications' && (
+                <div className="space-y-6">
+                    <div className="space-y-3">
+                        <h2 className="text-sm font-semibold text-white">Needs Review Queue</h2>
+                        {pendingVerifications.length === 0 ? (
+                            <p className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-6 text-center text-sm text-zinc-400">
+                                No Sex Worker profiles currently need manual Verification review.
+                            </p>
+                        ) : (
+                            <div className="space-y-3">
+                                {pendingVerifications.map((item) => (
+                                    <PendingVerificationCard key={item.profile_id} item={item} />
+                                ))}
+                            </div>
+                        )}
                     </div>
-                )}
 
-                {activeTab === 'verifications' && (
-                    <div className="space-y-6">
-                        <div className="space-y-3">
-                            <h2 className="text-sm font-semibold text-white">Needs Review Queue</h2>
-                            {pendingVerifications.length === 0 ? (
-                                <p className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-6 text-center text-sm text-zinc-400">
-                                    No Sex Worker profiles currently need manual Verification review.
-                                </p>
-                            ) : (
-                                <div className="space-y-3">
-                                    {pendingVerifications.map((item) => (
-                                        <PendingVerificationCard key={item.profile_id} item={item} />
-                                    ))}
-                                </div>
-                            )}
-                        </div>
-
-                        <div className="space-y-3">
-                            <h2 className="text-sm font-semibold text-white">Verification Audit Trail</h2>
-                            {recentVerificationReviews.length === 0 ? (
-                                <p className="rounded-2xl border border-zinc-800/80 bg-zinc-900/30 p-4 text-center text-xs text-zinc-500">
-                                    No manual Verification reviews recorded yet.
-                                </p>
-                            ) : (
-                                <div className="overflow-x-auto rounded-2xl border border-zinc-800 bg-zinc-900/40">
-                                    <table className="w-full text-left text-xs">
-                                        <thead className="border-b border-zinc-800 text-zinc-400">
-                                            <tr>
-                                                <th className="px-4 py-3 font-medium">Sex Worker</th>
-                                                <th className="px-4 py-3 font-medium">Reviewer</th>
-                                                <th className="px-4 py-3 font-medium">Decision</th>
-                                                <th className="px-4 py-3 font-medium">Audit Note</th>
-                                                <th className="px-4 py-3 font-medium">Recorded</th>
+                    <div className="space-y-3">
+                        <h2 className="text-sm font-semibold text-white">Verification Audit Trail</h2>
+                        {recentVerificationReviews.length === 0 ? (
+                            <p className="rounded-2xl border border-zinc-800/80 bg-zinc-900/30 p-4 text-center text-xs text-zinc-500">
+                                No manual Verification reviews recorded yet.
+                            </p>
+                        ) : (
+                            <div className="overflow-x-auto rounded-2xl border border-zinc-800 bg-zinc-900/40">
+                                <table className="w-full text-left text-xs">
+                                    <thead className="border-b border-zinc-800 text-zinc-400">
+                                        <tr>
+                                            <th className="px-4 py-3 font-medium">Sex Worker</th>
+                                            <th className="px-4 py-3 font-medium">Reviewer</th>
+                                            <th className="px-4 py-3 font-medium">Decision</th>
+                                            <th className="px-4 py-3 font-medium">Audit Note</th>
+                                            <th className="px-4 py-3 font-medium">Recorded</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-zinc-800/70">
+                                        {recentVerificationReviews.map((review) => (
+                                            <tr key={review.id} className="text-zinc-200">
+                                                <td className="px-4 py-3 font-medium text-white">
+                                                    {review.worker_display_name}
+                                                </td>
+                                                <td className="px-4 py-3 text-zinc-300">
+                                                    {review.reviewer_display_name}
+                                                </td>
+                                                <td className="px-4 py-3">
+                                                    <span
+                                                        className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                                                            review.decision === 'verified'
+                                                                ? 'border border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                                                                : 'border border-rose-500/30 bg-rose-500/10 text-rose-200'
+                                                        }`}
+                                                    >
+                                                        {review.decision === 'verified' ? 'Verified' : 'Rejected'}
+                                                    </span>
+                                                </td>
+                                                <td className="max-w-xs px-4 py-3 text-zinc-300">{review.note}</td>
+                                                <td className="whitespace-nowrap px-4 py-3 text-zinc-400">
+                                                    {formatTimestamp(review.created_at)}
+                                                </td>
                                             </tr>
-                                        </thead>
-                                        <tbody className="divide-y divide-zinc-800/70">
-                                            {recentVerificationReviews.map((review) => (
-                                                <tr key={review.id} className="text-zinc-200">
-                                                    <td className="px-4 py-3 font-medium text-white">
-                                                        {review.worker_display_name}
-                                                    </td>
-                                                    <td className="px-4 py-3 text-zinc-300">
-                                                        {review.reviewer_display_name}
-                                                    </td>
-                                                    <td className="px-4 py-3">
-                                                        <span
-                                                            className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                                                                review.decision === 'verified'
-                                                                    ? 'border border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
-                                                                    : 'border border-rose-500/30 bg-rose-500/10 text-rose-200'
-                                                            }`}
-                                                        >
-                                                            {review.decision === 'verified' ? 'Verified' : 'Rejected'}
-                                                        </span>
-                                                    </td>
-                                                    <td className="max-w-xs px-4 py-3 text-zinc-300">{review.note}</td>
-                                                    <td className="whitespace-nowrap px-4 py-3 text-zinc-400">
-                                                        {formatTimestamp(review.created_at)}
-                                                    </td>
-                                                </tr>
-                                            ))}
-                                        </tbody>
-                                    </table>
-                                </div>
-                            )}
-                        </div>
-                    </div>
-                )}
-
-                {activeTab === 'services' && (
-                    <div className="space-y-4">
-                        <form
-                            onSubmit={handleCreateService}
-                            className="space-y-3 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4"
-                        >
-                            <div>
-                                <h2 className="text-sm font-semibold text-white">Add Service to Catalog</h2>
-                                <p className="mt-0.5 text-xs text-zinc-400">
-                                    New Services become available for Sex Workers to pair with Rates and for Sex
-                                    Enjoyers to filter Scans.
-                                </p>
+                                        ))}
+                                    </tbody>
+                                </table>
                             </div>
-                            <div className="flex flex-col gap-2 sm:flex-row">
-                                <input
-                                    type="text"
-                                    value={createServiceForm.data.name}
-                                    maxLength={80}
-                                    onChange={(event) => createServiceForm.setData('name', event.target.value)}
-                                    placeholder="e.g. Dinner Date"
-                                    className="flex-1 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white placeholder:text-zinc-500 focus:border-rose-500 focus:outline-none"
-                                />
-                                <button
-                                    type="submit"
-                                    disabled={createServiceForm.processing}
-                                    className="rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-rose-500 disabled:opacity-50"
-                                >
-                                    {createServiceForm.processing ? 'Adding...' : 'Add Service'}
-                                </button>
-                            </div>
-                            {createServiceForm.errors.name && (
-                                <p className="text-xs text-rose-400">{createServiceForm.errors.name}</p>
-                            )}
-                        </form>
-
-                        <div className="space-y-2.5">
-                            {services.map((service) => (
-                                <ServiceCatalogRow
-                                    key={`${service.id}-${service.name}-${String(service.active)}`}
-                                    service={service}
-                                />
-                            ))}
-                        </div>
+                        )}
                     </div>
-                )}
-            </section>
-        </AppShell>
+                </div>
+            )}
+
+            {activeTab === 'services' && (
+                <div className="space-y-4">
+                    <form
+                        onSubmit={handleCreateService}
+                        className="space-y-3 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4"
+                    >
+                        <div>
+                            <h2 className="text-sm font-semibold text-white">Add Service to Catalog</h2>
+                            <p className="mt-0.5 text-xs text-zinc-400">
+                                New Services become available for Sex Workers to pair with Rates and for Sex Enjoyers to
+                                filter Scans.
+                            </p>
+                        </div>
+                        <div className="flex flex-col gap-2 sm:flex-row">
+                            <input
+                                type="text"
+                                value={createServiceForm.data.name}
+                                maxLength={80}
+                                onChange={(event) => createServiceForm.setData('name', event.target.value)}
+                                placeholder="e.g. Dinner Date"
+                                className="flex-1 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white placeholder:text-zinc-500 focus:border-rose-500 focus:outline-none"
+                            />
+                            <button
+                                type="submit"
+                                disabled={createServiceForm.processing}
+                                className="rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-rose-500 disabled:opacity-50"
+                            >
+                                {createServiceForm.processing ? 'Adding...' : 'Add Service'}
+                            </button>
+                        </div>
+                        {createServiceForm.errors.name && (
+                            <p className="text-xs text-rose-400">{createServiceForm.errors.name}</p>
+                        )}
+                    </form>
+
+                    <div className="space-y-2.5">
+                        {services.map((service) => (
+                            <ServiceCatalogRow
+                                key={`${service.id}-${service.name}-${String(service.active)}`}
+                                service={service}
+                            />
+                        ))}
+                    </div>
+                </div>
+            )}
+        </section>
     );
 }

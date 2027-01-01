@@ -3,6 +3,7 @@ package pokedeclines
 import (
 	"errors"
 	"net/http"
+	"net/url"
 
 	"go.laravel.com/web"
 
@@ -29,6 +30,12 @@ func Store(r *web.Request) *web.Response {
 			return web.Invalid("poke", "This Poke is no longer pending.")
 		default:
 			return web.Fail(err)
+		}
+	}
+
+	if referer := r.Header.Get("Referer"); referer != "" {
+		if parsed, err := url.Parse(referer); err == nil && parsed.Path == "/worker" {
+			return web.RedirectRoute("worker.dashboard").With("status", "Poke declined.")
 		}
 	}
 

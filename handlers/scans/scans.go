@@ -54,10 +54,11 @@ func Index(r *web.Request) *web.Response {
 	radiusKM := actions.NormalizeScanRadius(query.RadiusKM)
 	hasLocation := query.Lat != nil && query.Lng != nil
 	results := []actions.ScanResultCard{}
+	totalCount := 0
 
 	if hasLocation {
 		user := models.CurrentUser(r)
-		results, err = actions.ScanNearbyWorkers(r, actions.ScanParams{
+		results, totalCount, err = actions.ScanNearbyWorkers(r, actions.ScanParams{
 			ViewerID:   user.ID,
 			Lat:        *query.Lat,
 			Lng:        *query.Lng,
@@ -73,6 +74,7 @@ func Index(r *web.Request) *web.Response {
 	return inertia.Render("Enjoyer/Scan", inertia.Props{
 		"services":    services,
 		"results":     results,
+		"totalCount":  totalCount,
 		"hasLocation": hasLocation,
 		"filters": ScanFiltersProp{
 			Lat:        query.Lat,

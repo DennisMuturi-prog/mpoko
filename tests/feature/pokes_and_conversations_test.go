@@ -16,6 +16,7 @@ import (
 	"go.laravel.com/model"
 	"go.laravel.com/webtest"
 
+	"app/actions"
 	"app/database/factories"
 	"app/events"
 	"app/jobs"
@@ -332,6 +333,15 @@ func TestEnjoyerWithdrawPokeAndExpiryJob(t *testing.T) {
 	if newerPoke.Status != models.PokePending {
 		t.Fatalf("newerPoke status=%q, want pending", newerPoke.Status)
 	}
+
+	broadcasts.AssertBroadcasted(func(e events.PokeUpdated, b broadcasttest.Broadcast) bool {
+		return !b.Queued &&
+			e.ID == olderPoke.ID &&
+			e.Status == models.PokeExpired &&
+			e.RespondedAt != nil &&
+			slices.Contains(b.Channels, broadcast.Private(fmt.Sprintf("users.%d", worker.ID))) &&
+			slices.Contains(b.Channels, broadcast.Private(fmt.Sprintf("users.%d", enjoyerA.ID)))
+	})
 
 	// Also verify accepting a Poke that expired without the job running yet marks it expired and returns 422.
 	client.Travel(20 * time.Minute) // newerPoke is now 31 minutes old
@@ -929,4 +939,330 @@ func TestPokeServiceBundlesMultiServiceOrderingValidationAndImmutability(t *test
 		AssertOK().
 		AssertInertia("Conversations/Show")
 	assertBundleProps(convShowRes, "conversation.poke.service_bundle")
+}
+
+func TestWorkerDashboardPendingPokesFilteringOrderingCapHydrationAndPrivacy(t *testing.T) {
+	client := tests.New(t)
+	now := date.Now(client.Context()).UTC()
+
+	worker, profile := createSexWorkerFixture(t, client, workerFixtureOptions{
+		displayName: "Zuri Dashboard",
+		email:       "zuri-dashboard-secret@example.com",
+		verified:    true,
+		withCover:   true,
+		rates: map[string]int{
+			"short-time": 3500,
+			"1-hour":     5000,
+		},
+	})
+	setWorkerOnlineDirect(t, client, &profile, -1.2921, 36.8219, now)
+
+	otherWorker, _ := createSexWorkerFixture(t, client, workerFixtureOptions{
+		displayName: "Other Worker",
+		verified:    true,
+		withCover:   true,
+		rates:       map[string]int{"short-time": 3000},
+	})
+
+	shortTime, err := factories.FindServiceBySlug(client.Context(), "short-time")
+	if err != nil {
+		t.Fatalf("find short-time service: %v", err)
+	}
+	oneHour, err := factories.FindServiceBySlug(client.Context(), "1-hour")
+	if err != nil {
+		t.Fatalf("find 1-hour service: %v", err)
+	}
+
+	newestDOB := time.Date(1994, 6, 15, 0, 0, 0, 0, time.UTC)
+	otherDOB := time.Date(1992, 3, 21, 0, 0, 0, 0, time.UTC)
+
+	setPokeCreatedAt := func(pokeID int64, createdAt time.Time) {
+		t.Helper()
+		if _, err := db.Table("pokes").
+			WhereEq("id", pokeID).
+			Update(client.Context(), db.Values{"created_at": createdAt}); err != nil {
+			t.Fatalf("set poke %d created_at: %v", pokeID, err)
+		}
+	}
+
+	// Create 7 unattended pending non-expired Pokes with strictly increasing CreatedAt timestamps.
+	pendingPokes := make([]models.Poke, 0, 7)
+	pendingEnjoyers := make([]models.User, 0, 7)
+	var newestBundle models.ServiceBundle
+
+	for i := range 7 {
+		dob := otherDOB
+		displayName := fmt.Sprintf("Enjoyer %d", i)
+		if i == 6 {
+			dob = newestDOB
+			displayName = "Kwame"
+		}
+
+		enjoyer := client.Create(factories.User.State(factories.SexEnjoyer), func(u *models.User) {
+			u.Name = fmt.Sprintf("Private Legal Enjoyer %d", i)
+			u.DisplayName = displayName
+			u.Email = fmt.Sprintf("enjoyer-dashboard-private-%d@example.com", i)
+			u.DateOfBirth = &dob
+		})
+		pendingEnjoyers = append(pendingEnjoyers, enjoyer)
+
+		pokeFactory := factories.Poke.For(enjoyer, "enjoyer").For(worker, "worker")
+		note := fmt.Sprintf("Pending note %d", i)
+
+		if i == 6 {
+			// Seed historical Link-Up stats (2 completed, 1 en-route cancellation) and Rating aggregates (avg 4.5, count 2).
+			otherBundle := client.Create(factories.ServiceBundleFor(otherWorker, models.ServiceBundleItem{
+				ServiceID:     shortTime.ID,
+				ListedRateKES: 3000,
+			}))
+			histConv := client.Create(factories.Conversation.For(otherWorker, "worker").For(enjoyer, "enjoyer").State(factories.ClosedConversation))
+
+			completed1 := client.Create(
+				factories.LinkUp.For(histConv).For(enjoyer, "proposer").For(otherWorker, "worker").For(enjoyer, "enjoyer").For(otherBundle).State(factories.CompletedLinkUp),
+			)
+			completed2 := client.Create(
+				factories.LinkUp.For(histConv).For(enjoyer, "proposer").For(otherWorker, "worker").For(enjoyer, "enjoyer").For(otherBundle).State(factories.CompletedLinkUp),
+			)
+			client.Create(
+				factories.LinkUp.For(histConv).For(enjoyer, "proposer").For(otherWorker, "worker").For(enjoyer, "enjoyer").For(otherBundle).State(factories.CancelledLinkUp),
+				func(l *models.LinkUp) {
+					l.CancelledWhileEnRoute = true
+					cancelledBy := enjoyer.ID
+					l.CancelledByID = &cancelledBy
+				},
+			)
+			client.Create(factories.Rating.For(completed1).For(otherWorker, "rater").For(enjoyer, "ratee"), func(r *models.Rating) {
+				r.Score = 5
+			})
+			client.Create(factories.Rating.For(completed2).For(otherWorker, "rater").For(enjoyer, "ratee"), func(r *models.Rating) {
+				r.Score = 4
+			})
+
+			newestBundle = client.Create(factories.ServiceBundleFor(
+				worker,
+				models.ServiceBundleItem{ServiceID: shortTime.ID, ListedRateKES: 3500},
+				models.ServiceBundleItem{ServiceID: oneHour.ID, ListedRateKES: 5000},
+			))
+			pokeFactory = pokeFactory.State(factories.WithServiceBundle(newestBundle))
+			note = "Looking forward to meeting"
+		}
+
+		poke := client.Create(pokeFactory, func(p *models.Poke) {
+			p.Status = models.PokePending
+			p.Note = note
+			p.ExpiresAt = now.Add(25 * time.Minute)
+		})
+		setPokeCreatedAt(poke.ID, now.Add(-time.Duration(10-i)*time.Minute))
+		pendingPokes = append(pendingPokes, poke)
+	}
+
+	// Create excluded Pokes with NEWER CreatedAt timestamps than the 7 valid ones so any missing filter would surface them.
+	excludedCreatedAt := now.Add(-30 * time.Second)
+	createExcludedEnjoyer := func(suffix string) models.User {
+		t.Helper()
+		return client.Create(factories.User.State(factories.SexEnjoyer), func(u *models.User) {
+			u.Name = "Excluded Legal " + suffix
+			u.DisplayName = "Excluded " + suffix
+			u.Email = fmt.Sprintf("excluded-%s@example.com", suffix)
+		})
+	}
+
+	acceptedEnjoyer := createExcludedEnjoyer("accepted")
+	acceptedPoke := client.Create(factories.Poke.For(acceptedEnjoyer, "enjoyer").For(worker, "worker").State(factories.AcceptedPoke), func(p *models.Poke) {
+		p.ExpiresAt = now.Add(25 * time.Minute)
+	})
+	setPokeCreatedAt(acceptedPoke.ID, excludedCreatedAt)
+
+	declinedEnjoyer := createExcludedEnjoyer("declined")
+	declinedPoke := client.Create(factories.Poke.For(declinedEnjoyer, "enjoyer").For(worker, "worker").State(factories.DeclinedPoke), func(p *models.Poke) {
+		p.ExpiresAt = now.Add(25 * time.Minute)
+	})
+	setPokeCreatedAt(declinedPoke.ID, excludedCreatedAt)
+
+	withdrawnEnjoyer := createExcludedEnjoyer("withdrawn")
+	withdrawnAt := now.Add(-15 * time.Second)
+	withdrawnPoke := client.Create(factories.Poke.For(withdrawnEnjoyer, "enjoyer").For(worker, "worker"), func(p *models.Poke) {
+		p.Status = models.PokeWithdrawn
+		p.RespondedAt = &withdrawnAt
+		p.ExpiresAt = now.Add(25 * time.Minute)
+	})
+	setPokeCreatedAt(withdrawnPoke.ID, excludedCreatedAt)
+
+	// Expired pending Poke (still status='pending' in DB, expires_at in the past).
+	expiredEnjoyer := createExcludedEnjoyer("expired")
+	expiredPendingPoke := client.Create(factories.Poke.For(expiredEnjoyer, "enjoyer").For(worker, "worker"), func(p *models.Poke) {
+		p.Status = models.PokePending
+		p.ExpiresAt = now.Add(-time.Minute)
+	})
+	setPokeCreatedAt(expiredPendingPoke.ID, excludedCreatedAt)
+
+	// Pending Pokes with mutual blocks in both directions (worker blocked enjoyer, enjoyer blocked worker).
+	blockedByWorkerEnjoyer := createExcludedEnjoyer("blocked-by-worker")
+	blockedByWorkerPoke := client.Create(factories.Poke.For(blockedByWorkerEnjoyer, "enjoyer").For(worker, "worker"), func(p *models.Poke) {
+		p.Status = models.PokePending
+		p.ExpiresAt = now.Add(25 * time.Minute)
+	})
+	setPokeCreatedAt(blockedByWorkerPoke.ID, excludedCreatedAt)
+	client.Create(factories.Block.For(worker, "blocker").For(blockedByWorkerEnjoyer, "blocked"))
+
+	blockedWorkerEnjoyer := createExcludedEnjoyer("blocked-worker")
+	blockedWorkerPoke := client.Create(factories.Poke.For(blockedWorkerEnjoyer, "enjoyer").For(worker, "worker"), func(p *models.Poke) {
+		p.Status = models.PokePending
+		p.ExpiresAt = now.Add(25 * time.Minute)
+	})
+	setPokeCreatedAt(blockedWorkerPoke.ID, excludedCreatedAt)
+	client.Create(factories.Block.For(blockedWorkerEnjoyer, "blocker").For(worker, "blocked"))
+
+	res := client.ActingAs(&worker).
+		Get("/worker").
+		AssertOK().
+		AssertInertia("Worker/Dashboard").
+		AssertPropCount("pendingPokes", actions.DashboardRecentPokesLimit).
+		AssertProp("pendingPokesCount", 7)
+
+	// Strictly the 5 newest unattended pending Pokes in newest-first order.
+	wantIDs := []int64{
+		pendingPokes[6].ID,
+		pendingPokes[5].ID,
+		pendingPokes[4].ID,
+		pendingPokes[3].ID,
+		pendingPokes[2].ID,
+	}
+	for idx, wantID := range wantIDs {
+		res.AssertProp(fmt.Sprintf("pendingPokes.%d.id", idx), float64(wantID))
+	}
+
+	// Verify hydrated fields on the newest Poke (with ServiceBundle, rating aggregates, and Link-Up stats).
+	res.AssertProp("pendingPokes.0.enjoyer_id", float64(pendingEnjoyers[6].ID)).
+		AssertProp("pendingPokes.0.display_name", "Kwame").
+		AssertProp("pendingPokes.0.age", models.AgeAt(newestDOB, now)).
+		AssertProp("pendingPokes.0.rating_average", 4.5).
+		AssertProp("pendingPokes.0.rating_count", 2).
+		AssertProp("pendingPokes.0.completed_link_ups_count", 2).
+		AssertProp("pendingPokes.0.en_route_cancellations_count", 1).
+		AssertProp("pendingPokes.0.note", "Looking forward to meeting").
+		AssertProp("pendingPokes.0.status", string(models.PokePending)).
+		AssertProp("pendingPokes.0.service_bundle.id", float64(newestBundle.ID)).
+		AssertProp("pendingPokes.0.service_bundle.listed_total_kes", float64(8500)).
+		AssertPropCount("pendingPokes.0.service_bundle.items", 2).
+		AssertProp("pendingPokes.0.service_bundle.items.0.service_id", float64(shortTime.ID)).
+		AssertProp("pendingPokes.0.service_bundle.items.0.service_name", shortTime.Name).
+		AssertProp("pendingPokes.0.service_bundle.items.0.listed_rate_kes", float64(3500)).
+		AssertProp("pendingPokes.0.service_bundle.items.1.service_id", float64(oneHour.ID)).
+		AssertProp("pendingPokes.0.service_bundle.items.1.service_name", oneHour.Name).
+		AssertProp("pendingPokes.0.service_bundle.items.1.listed_rate_kes", float64(5000)).
+		AssertPropMissing("pendingPokes.0.email").
+		AssertPropMissing("pendingPokes.0.name").
+		AssertPropMissing("pendingPokes.0.date_of_birth")
+
+	// Verify defaults on a pending Poke without a bundle or prior ratings/link-ups.
+	res.AssertProp("pendingPokes.1.enjoyer_id", float64(pendingEnjoyers[5].ID)).
+		AssertProp("pendingPokes.1.display_name", "Enjoyer 5").
+		AssertProp("pendingPokes.1.rating_average", nil).
+		AssertProp("pendingPokes.1.rating_count", 0).
+		AssertProp("pendingPokes.1.completed_link_ups_count", 0).
+		AssertProp("pendingPokes.1.en_route_cancellations_count", 0).
+		AssertProp("pendingPokes.1.service_bundle", nil)
+
+	// Privacy invariant (ADR-0003): no private enjoyer PII, DOBs, or worker GPS coordinates in raw response.
+	forbiddenSubstrings := []string{
+		"Private Legal Enjoyer",
+		"Excluded Legal",
+		"Excluded accepted",
+		"Excluded declined",
+		"Excluded withdrawn",
+		"Excluded expired",
+		"Excluded blocked-by-worker",
+		"Excluded blocked-worker",
+		"enjoyer-dashboard-private-",
+		"excluded-",
+		"zuri-dashboard-secret@example.com",
+		"1994-06-15",
+		"1992-03-21",
+		"presence_lat",
+		"presence_lng",
+		"-1.2921",
+		"36.8219",
+	}
+	for _, secret := range forbiddenSubstrings {
+		if strings.Contains(res.Body, secret) {
+			t.Fatalf("GET /worker response leaked forbidden value %q", secret)
+		}
+	}
+}
+
+func TestWorkerDashboardDeclinePokeRedirectsBackAndUpdatesPendingPokes(t *testing.T) {
+	client := tests.New(t)
+	now := date.Now(client.Context()).UTC()
+
+	worker, profile := createSexWorkerFixture(t, client, workerFixtureOptions{
+		displayName: "Nia Dashboard",
+		verified:    true,
+		withCover:   true,
+		rates:       map[string]int{"short-time": 3500},
+	})
+	setWorkerOnlineDirect(t, client, &profile, -1.2921, 36.8219, now)
+
+	// Seed 6 unattended pending Pokes so declining the newest backfills the 6th into the 5 displayed items.
+	pendingPokes := make([]models.Poke, 0, 6)
+	for i := range 6 {
+		enjoyer := client.Create(factories.User.State(factories.SexEnjoyer), func(u *models.User) {
+			u.DisplayName = fmt.Sprintf("Guest %d", i)
+		})
+		poke := client.Create(factories.Poke.For(enjoyer, "enjoyer").For(worker, "worker"), func(p *models.Poke) {
+			p.Status = models.PokePending
+			p.ExpiresAt = now.Add(25 * time.Minute)
+		})
+		if _, err := db.Table("pokes").
+			WhereEq("id", poke.ID).
+			Update(client.Context(), db.Values{"created_at": now.Add(-time.Duration(10-i) * time.Minute)}); err != nil {
+			t.Fatalf("set poke %d created_at: %v", poke.ID, err)
+		}
+		pendingPokes = append(pendingPokes, poke)
+	}
+
+	// Confirm initial dashboard state: 5 newest displayed out of 6 total (pendingPokes[0] is outside top 5).
+	initialRes := client.ActingAs(&worker).
+		Get("/worker").
+		AssertOK().
+		AssertInertia("Worker/Dashboard").
+		AssertPropCount("pendingPokes", actions.DashboardRecentPokesLimit).
+		AssertProp("pendingPokesCount", 6)
+	for idx, wantID := range []int64{pendingPokes[5].ID, pendingPokes[4].ID, pendingPokes[3].ID, pendingPokes[2].ID, pendingPokes[1].ID} {
+		initialRes.AssertProp(fmt.Sprintf("pendingPokes.%d.id", idx), float64(wantID))
+	}
+
+	// Declining from /worker redirects back to /worker with flash status "Poke declined.".
+	client.ActingAs(&worker).
+		WithHeader("Referer", "http://example.test/worker").
+		Post(fmt.Sprintf("/worker/pokes/%d/decline", pendingPokes[5].ID), nil).
+		AssertRedirect("/worker").
+		AssertOK().
+		AssertInertia("Worker/Dashboard").
+		AssertProp("flash.status", "Poke declined.")
+
+	declined := pendingPokes[5]
+	client.Refresh(&declined)
+	if declined.Status != models.PokeDeclined || declined.RespondedAt == nil {
+		t.Fatalf("declined poke status=%q responded_at=%v, want declined with responded_at", declined.Status, declined.RespondedAt)
+	}
+
+	// Follow-up GET /worker shows pendingPokesCount decremented to 5, declined Poke removed, and oldest Poke backfilled.
+	afterRes := client.ActingAs(&worker).
+		Get("/worker").
+		AssertOK().
+		AssertInertia("Worker/Dashboard").
+		AssertPropCount("pendingPokes", actions.DashboardRecentPokesLimit).
+		AssertProp("pendingPokesCount", 5)
+
+	wantAfterIDs := []int64{
+		pendingPokes[4].ID,
+		pendingPokes[3].ID,
+		pendingPokes[2].ID,
+		pendingPokes[1].ID,
+		pendingPokes[0].ID,
+	}
+	for idx, wantID := range wantAfterIDs {
+		afterRes.AssertProp(fmt.Sprintf("pendingPokes.%d.id", idx), float64(wantID))
+	}
 }

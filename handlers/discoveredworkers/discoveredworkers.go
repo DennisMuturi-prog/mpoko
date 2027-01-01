@@ -1,7 +1,6 @@
 package discoveredworkers
 
 import (
-	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -231,7 +230,7 @@ func buildBackToScanURL(query ShowQuery) string {
 		params.Set("lng", strconv.FormatFloat(*query.Lng, 'f', 6, 64))
 	}
 	if query.RadiusKM != nil {
-		params.Set("radius_km", fmt.Sprintf("%.1f", actions.NormalizeScanRadius(query.RadiusKM)))
+		params.Set("radius_km", strconv.FormatFloat(actions.NormalizeScanRadius(query.RadiusKM), 'f', -1, 64))
 	}
 	if query.ServiceID != nil {
 		params.Set("service_id", strconv.FormatInt(*query.ServiceID, 10))

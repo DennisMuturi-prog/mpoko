@@ -1,7 +1,6 @@
 import { router, useForm, usePage } from '@inertiajs/react';
 import { type FormEvent, useRef, useState } from 'react';
 
-import { AppShell } from '@/layouts/AppShell';
 import type { GalleryPhoto, Service, SexWorkerProfile, SharedProps, WorkerService } from '@/types/mpoko';
 
 interface Props {
@@ -136,7 +135,7 @@ export default function Profile({ profile, services, workerServices, galleryPhot
     }
 
     return (
-        <AppShell title="Sex Worker Profile">
+        <>
             <section className="rounded-2xl border border-zinc-800/80 bg-zinc-900/60 p-4">
                 <div className="space-y-1">
                     <h1 className="text-sm font-semibold text-white">Display Name &amp; Bio</h1>
@@ -420,6 +419,6 @@ export default function Profile({ profile, services, workerServices, galleryPhot
                     </ul>
                 )}
             </section>
-        </AppShell>
+        </>
     );
 }

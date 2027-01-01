@@ -1,16 +1,10 @@
-import { Link, usePage } from '@inertiajs/react';
-
-import type { SharedProps } from '@/types/mpoko';
+import { Link } from '@inertiajs/react';
 
 interface Props {
     laravelVersion: string;
 }
 
 export default function Welcome({ laravelVersion }: Props) {
-    const { auth } = usePage<SharedProps>().props;
-    const user = auth.user;
-    const homeHref = user?.role === 'sex_worker' ? '/worker' : '/scan';
-
     return (
         <div className="min-h-screen bg-zinc-950 text-zinc-100">
             <div className="mx-auto flex min-h-screen max-w-md flex-col justify-between border-x border-zinc-900 px-6 py-8">
@@ -56,29 +50,22 @@ export default function Welcome({ laravelVersion }: Props) {
                     </div>
 
                     <div className="flex flex-col gap-3 pt-2">
-                        {user ? (
-                            <Link
-                                href={homeHref}
-                                className="inline-flex w-full items-center justify-center rounded-xl bg-rose-500 px-4 py-3 text-sm font-semibold text-white transition hover:bg-rose-400"
-                            >
-                                Continue as {user.display_name}
-                            </Link>
-                        ) : (
-                            <>
-                                <Link
-                                    href="/register"
-                                    className="inline-flex w-full items-center justify-center rounded-xl bg-rose-500 px-4 py-3 text-sm font-semibold text-white transition hover:bg-rose-400"
-                                >
-                                    Create Account
-                                </Link>
-                                <Link
-                                    href="/login"
-                                    className="inline-flex w-full items-center justify-center rounded-xl border border-zinc-800 bg-zinc-900 px-4 py-3 text-sm font-semibold text-zinc-100 transition hover:border-zinc-700 hover:bg-zinc-800"
-                                >
-                                    Sign In
-                                </Link>
-                            </>
-                        )}
+                        <Link
+                            href="/register"
+                            prefetch={['hover', 'click']}
+                            cacheFor="30s"
+                            className="inline-flex w-full items-center justify-center rounded-xl bg-rose-500 px-4 py-3 text-sm font-semibold text-white transition hover:bg-rose-400"
+                        >
+                            Create Account
+                        </Link>
+                        <Link
+                            href="/login"
+                            prefetch={['hover', 'click']}
+                            cacheFor="30s"
+                            className="inline-flex w-full items-center justify-center rounded-xl border border-zinc-800 bg-zinc-900 px-4 py-3 text-sm font-semibold text-zinc-100 transition hover:border-zinc-700 hover:bg-zinc-800"
+                        >
+                            Sign In
+                        </Link>
                     </div>
                 </main>
 

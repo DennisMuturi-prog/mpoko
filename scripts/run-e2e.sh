@@ -38,16 +38,16 @@ export E2E_BASE_URL="http://127.0.0.1:8123"
 export DATABASE_URL="$ENV_DATABASE_URL"
 
 export BROADCAST_CONNECTION="reverb"
-export REVERB_APP_ID="mpoko-e2e"
-export REVERB_APP_KEY="mpoko-e2e-key"
-export REVERB_APP_SECRET="mpoko-e2e-secret"
+export REVERB_APP_ID="${REVERB_APP_ID:-mpoko-e2e}"
+export REVERB_APP_KEY="${REVERB_APP_KEY:-$(node -e "console.log(require('crypto').randomBytes(16).toString('hex'))")}"
+export REVERB_APP_SECRET="${REVERB_APP_SECRET:-$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")}"
 export REVERB_HOST="127.0.0.1"
 export REVERB_PORT="8180"
 export REVERB_SCHEME="http"
 export REVERB_SERVER_HOST="127.0.0.1"
 export REVERB_SERVER_PORT="8180"
 
-export VITE_REVERB_APP_KEY="mpoko-e2e-key"
+export VITE_REVERB_APP_KEY="$REVERB_APP_KEY"
 export VITE_REVERB_HOST="127.0.0.1"
 export VITE_REVERB_PORT="8180"
 export VITE_REVERB_SCHEME="http"
@@ -65,9 +65,13 @@ REVERB_LOG="$TMP_DIR/reverb.log"
 APP_LOG="$TMP_DIR/app.log"
 REVERB_PID=""
 APP_PID=""
+HOT_BACKUP=""
 
 cleanup() {
     local exit_code=$?
+    if [[ -n "$HOT_BACKUP" ]] && [[ -f "$HOT_BACKUP" ]] && [[ ! -f "public/hot" ]]; then
+        mv "$HOT_BACKUP" "public/hot"
+    fi
     if [[ -n "$APP_PID" ]] && kill -0 "$APP_PID" 2>/dev/null; then
         kill "$APP_PID" 2>/dev/null || true
         wait "$APP_PID" 2>/dev/null || true
@@ -75,6 +79,13 @@ cleanup() {
     if [[ -n "$REVERB_PID" ]] && kill -0 "$REVERB_PID" 2>/dev/null; then
         kill "$REVERB_PID" 2>/dev/null || true
         wait "$REVERB_PID" 2>/dev/null || true
+    fi
+    if [[ -n "$APP_BIN" ]] && [[ -x "$APP_BIN" ]]; then
+        if [[ "$exit_code" -eq 0 ]]; then
+            "$APP_BIN" e2e:prepare >/dev/null 2>&1 || true
+        else
+            "$APP_BIN" e2e:prepare --prune-only >/dev/null 2>&1 || true
+        fi
     fi
     if [[ "$exit_code" -ne 0 ]]; then
         if [[ -s "$REVERB_LOG" ]]; then
@@ -94,11 +105,19 @@ trap cleanup EXIT INT TERM
 echo "[e2e] Building frontend assets with E2E Reverb config..."
 npm run build
 
+if [[ -f "public/hot" ]]; then
+    HOT_BACKUP="$TMP_DIR/hot.bak"
+    mv "public/hot" "$HOT_BACKUP"
+fi
+
 echo "[e2e] Building Go application binary..."
 go build -o "$APP_BIN" .
 
 echo "[e2e] Running database migrations..."
 "$APP_BIN" migrate --force --no-interaction
+
+echo "[e2e] Preparing reusable verified E2E accounts and cleaning legacy test users..."
+"$APP_BIN" e2e:prepare
 
 echo "[e2e] Starting Reverb on 127.0.0.1:8180..."
 "$APP_BIN" reverb:start --host=127.0.0.1 --port=8180 >"$REVERB_LOG" 2>&1 &

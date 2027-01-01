@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-import { createMobileContext, createRunId } from './helpers';
+import { createMobileContext, createRunId, createTestPassword } from './helpers';
 
 test('date chooser has visible dark-theme icon, blocks future dates, and lets users pick birth dates intuitively', async ({
     browser,
@@ -84,8 +84,9 @@ test('date chooser has visible dark-theme icon, blocks future dates, and lets us
         await page.locator('input[name="role"][value="sex_enjoyer"]').check();
         await page.fill('#display_name', `Tamu ${runId}`);
         await page.fill('#email', `datepicker-${runId}@example.com`);
-        await page.fill('#password', 'MpokoTestPass!123');
-        await page.fill('#password_confirmation', 'MpokoTestPass!123');
+        const password = createTestPassword();
+        await page.fill('#password', password);
+        await page.fill('#password_confirmation', password);
         await page.getByRole('button', { name: 'Create Account' }).click();
 
         await expect(page).toHaveURL(/\/scan/);

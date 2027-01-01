@@ -795,7 +795,7 @@ func TestDiscoveredWorkerProfileViewAndAccessControl(t *testing.T) {
 		AssertProp("worker.services.0.rate_kes", 3500).
 		AssertProp("worker.services.0.note", "Westlands and Kilimani outcalls").
 		AssertProp("worker.rating_count", 0).
-		AssertProp("backToScanUrl", "/scan?lat=-1.292100&lng=36.821900&radius_km=15.0")
+		AssertProp("backToScanUrl", "/scan?lat=-1.292100&lng=36.821900&radius_km=15")
 }
 
 func TestOnlineSexWorkerFlippedOfflineAndExcludedFromUnfilteredScanWhenProfileIncomplete(t *testing.T) {
@@ -946,4 +946,398 @@ func TestOnlineSexWorkerFlippedOfflineAndExcludedFromUnfilteredScanWhenProfileIn
 		AssertPropCount("results", 1).
 		AssertProp("results.0.worker_id", stayingUser.ID)
 	_ = scanRes
+}
+
+func seedWorkerRatings(t *testing.T, client *laraveltest.Client, worker models.User, serviceID int64, scores ...int) {
+	t.Helper()
+
+	for _, score := range scores {
+		rater := client.Create(factories.User.State(factories.SexEnjoyer))
+		_, linkUp := completedLinkUpFixture(t, client, worker, rater, serviceID)
+		if _, err := actions.SubmitRating(client.Context(), &rater, linkUp.ID, score, ""); err != nil {
+			t.Fatalf("submit rating (%d) for worker %d: %v", score, worker.ID, err)
+		}
+	}
+}
+
+func TestScanRankScoreFormula(t *testing.T) {
+	// Closer beats farther at equal ratings (both unrated and highly rated).
+	if actions.ScanRankScore(1.0, 0, 0) <= actions.ScanRankScore(4.0, 0, 0) {
+		t.Fatalf("expected closer unrated (1km=%f) to beat farther unrated (4km=%f)",
+			actions.ScanRankScore(1.0, 0, 0), actions.ScanRankScore(4.0, 0, 0))
+	}
+	if actions.ScanRankScore(1.0, 25, 5) <= actions.ScanRankScore(4.0, 25, 5) {
+		t.Fatalf("expected closer 5-star (1km=%f) to beat farther 5-star (4km=%f)",
+			actions.ScanRankScore(1.0, 25, 5), actions.ScanRankScore(4.0, 25, 5))
+	}
+
+	// At equal distance: 5★×5 > 5★×1 (Bayesian confidence) > unrated > 2★×3 > 1★×3.
+	fiveByFive := actions.ScanRankScore(1.0, 25, 5)
+	fiveByOne := actions.ScanRankScore(1.0, 5, 1)
+	unrated := actions.ScanRankScore(1.0, 0, 0)
+	twoByThree := actions.ScanRankScore(1.0, 6, 3)
+	oneByThree := actions.ScanRankScore(1.0, 3, 3)
+
+	if !(fiveByFive > fiveByOne && fiveByOne > unrated && unrated > twoByThree && twoByThree > oneByThree) {
+		t.Fatalf("unexpected equal-distance score ordering: 5x5=%f 5x1=%f unrated=%f 2x3=%f 1x3=%f",
+			fiveByFive, fiveByOne, unrated, twoByThree, oneByThree)
+	}
+
+	// Cross-distance trade-off: nearby strongly-rated beats slightly closer poorly-rated,
+	// while very close unrated still beats far 5-star.
+	closeUnrated := actions.ScanRankScore(0.5, 0, 0)
+	nearbyFiveStar := actions.ScanRankScore(1.5, 25, 5)
+	closeOneStar := actions.ScanRankScore(0.5, 5, 5)
+	farFiveStar := actions.ScanRankScore(8.0, 25, 5)
+
+	if !(closeUnrated > nearbyFiveStar && nearbyFiveStar > closeOneStar && closeOneStar > farFiveStar) {
+		t.Fatalf("unexpected cross-distance score ordering: closeUnrated=%f nearby5x5=%f close1x5=%f far5x5=%f",
+			closeUnrated, nearbyFiveStar, closeOneStar, farFiveStar)
+	}
+}
+
+func TestScanRankingByRatingsAtEqualDistance(t *testing.T) {
+	client := tests.New(t)
+	now := date.Now(client.Context()).UTC()
+
+	enjoyer := client.Create(factories.User.State(factories.SexEnjoyer))
+	shortTime, err := factories.FindServiceBySlug(client.Context(), "short-time")
+	if err != nil {
+		t.Fatalf("find short-time service: %v", err)
+	}
+
+	originLat, originLng := -1.2921, 36.8219
+	// All 4 Online Sex Workers sit at the exact same location (~1.0 km north of origin).
+	workerLat, workerLng := -1.2831, 36.8219
+
+	// Seed in reverse rank order (D, C, B, A) so insertion/profile ID order cannot mask SQL ranking.
+	workerD, profileD := createSexWorkerFixture(t, client, workerFixtureOptions{
+		displayName: "Worker D Low",
+		verified:    true,
+		withCover:   true,
+		rates:       map[string]int{"short-time": 3500},
+	})
+	seedWorkerRatings(t, client, workerD, shortTime.ID, 2, 2, 2)
+	setWorkerOnlineDirect(t, client, &profileD, workerLat, workerLng, now)
+
+	workerC, profileC := createSexWorkerFixture(t, client, workerFixtureOptions{
+		displayName: "Worker C Unrated",
+		verified:    true,
+		withCover:   true,
+		rates:       map[string]int{"short-time": 3500},
+	})
+	setWorkerOnlineDirect(t, client, &profileC, workerLat, workerLng, now)
+
+	workerB, profileB := createSexWorkerFixture(t, client, workerFixtureOptions{
+		displayName: "Worker B One Five",
+		verified:    true,
+		withCover:   true,
+		rates:       map[string]int{"short-time": 3500},
+	})
+	seedWorkerRatings(t, client, workerB, shortTime.ID, 5)
+	setWorkerOnlineDirect(t, client, &profileB, workerLat, workerLng, now)
+
+	workerA, profileA := createSexWorkerFixture(t, client, workerFixtureOptions{
+		displayName: "Worker A Five Fives",
+		verified:    true,
+		withCover:   true,
+		rates:       map[string]int{"short-time": 3500},
+	})
+	seedWorkerRatings(t, client, workerA, shortTime.ID, 5, 5, 5, 5, 5)
+	setWorkerOnlineDirect(t, client, &profileA, workerLat, workerLng, now)
+
+	// 1. Verify actions.ScanNearbyWorkers directly.
+	cards, totalCount, err := actions.ScanNearbyWorkers(client.Context(), actions.ScanParams{
+		ViewerID: enjoyer.ID,
+		Lat:      originLat,
+		Lng:      originLng,
+		RadiusKM: 10,
+	})
+	if err != nil {
+		t.Fatalf("ScanNearbyWorkers: %v", err)
+	}
+	if totalCount != 4 || len(cards) != 4 {
+		t.Fatalf("got len=%d totalCount=%d, want 4/4", len(cards), totalCount)
+	}
+
+	wantOrder := []int64{workerA.ID, workerB.ID, workerC.ID, workerD.ID}
+	for i, wantID := range wantOrder {
+		if cards[i].WorkerID != wantID {
+			t.Fatalf("cards[%d].WorkerID = %d, want %d (got [%d, %d, %d, %d])",
+				i, cards[i].WorkerID, wantID, cards[0].WorkerID, cards[1].WorkerID, cards[2].WorkerID, cards[3].WorkerID)
+		}
+	}
+
+	if cards[0].RatingAverage == nil || *cards[0].RatingAverage != 5.0 || cards[0].RatingCount != 5 {
+		t.Errorf("Worker A rating = (%v, %d), want (5.0, 5)", cards[0].RatingAverage, cards[0].RatingCount)
+	}
+	if cards[1].RatingAverage == nil || *cards[1].RatingAverage != 5.0 || cards[1].RatingCount != 1 {
+		t.Errorf("Worker B rating = (%v, %d), want (5.0, 1)", cards[1].RatingAverage, cards[1].RatingCount)
+	}
+	if cards[2].RatingAverage != nil || cards[2].RatingCount != 0 {
+		t.Errorf("Worker C rating = (%v, %d), want (nil, 0)", cards[2].RatingAverage, cards[2].RatingCount)
+	}
+	if cards[3].RatingAverage == nil || *cards[3].RatingAverage != 2.0 || cards[3].RatingCount != 3 {
+		t.Errorf("Worker D rating = (%v, %d), want (2.0, 3)", cards[3].RatingAverage, cards[3].RatingCount)
+	}
+
+	// 2. Verify GET /scan Inertia response returns the exact same order, totalCount, and rating fields.
+	client.ActingAs(&enjoyer).
+		Get(fmt.Sprintf("/scan?lat=%f&lng=%f&radius_km=10", originLat, originLng)).
+		AssertOK().
+		AssertInertia("Enjoyer/Scan").
+		AssertProp("hasLocation", true).
+		AssertProp("totalCount", 4).
+		AssertPropCount("results", 4).
+		AssertProp("results.0.worker_id", workerA.ID).
+		AssertProp("results.0.rating_average", 5.0).
+		AssertProp("results.0.rating_count", 5).
+		AssertProp("results.1.worker_id", workerB.ID).
+		AssertProp("results.1.rating_average", 5.0).
+		AssertProp("results.1.rating_count", 1).
+		AssertProp("results.2.worker_id", workerC.ID).
+		AssertProp("results.2.rating_average", nil).
+		AssertProp("results.2.rating_count", 0).
+		AssertProp("results.3.worker_id", workerD.ID).
+		AssertProp("results.3.rating_average", 2.0).
+		AssertProp("results.3.rating_count", 3)
+}
+
+func TestScanRankingBalancesDistanceAndRatings(t *testing.T) {
+	client := tests.New(t)
+	now := date.Now(client.Context()).UTC()
+
+	enjoyer := client.Create(factories.User.State(factories.SexEnjoyer))
+	shortTime, err := factories.FindServiceBySlug(client.Context(), "short-time")
+	if err != nil {
+		t.Fatalf("find short-time service: %v", err)
+	}
+
+	originLat, originLng := -1.2921, 36.8219
+	// Coordinates north of Nairobi CBD:
+	//   -1.2876 => ~0.50 km
+	//   -1.2786 => ~1.50 km
+	//   -1.2201 => ~8.01 km
+	closeLat := -1.2876
+	nearbyLat := -1.2786
+	farLat := -1.2201
+
+	// Double-check the reference Go scoring formula matches our expected ordering for these exact coordinates.
+	closeKM := actions.HaversineKM(originLat, originLng, closeLat, originLng)
+	nearbyKM := actions.HaversineKM(originLat, originLng, nearbyLat, originLng)
+	farKM := actions.HaversineKM(originLat, originLng, farLat, originLng)
+
+	scoreCloseUnrated := actions.ScanRankScore(closeKM, 0, 0)
+	scoreNearbyFiveStar := actions.ScanRankScore(nearbyKM, 25, 5)
+	scoreCloseOneStar := actions.ScanRankScore(closeKM, 5, 5)
+	scoreFarFiveStar := actions.ScanRankScore(farKM, 25, 5)
+	if !(scoreCloseUnrated > scoreNearbyFiveStar && scoreNearbyFiveStar > scoreCloseOneStar && scoreCloseOneStar > scoreFarFiveStar) {
+		t.Fatalf("test coordinate scores out of expected order: closeUnrated=%f nearby5x5=%f close1x5=%f far5x5=%f",
+			scoreCloseUnrated, scoreNearbyFiveStar, scoreCloseOneStar, scoreFarFiveStar)
+	}
+
+	// Create in reverse rank order so profile ID order cannot match expected output.
+	farFiveStar, farFiveProfile := createSexWorkerFixture(t, client, workerFixtureOptions{
+		displayName: "Far Five Star",
+		verified:    true,
+		withCover:   true,
+		rates:       map[string]int{"short-time": 4000},
+	})
+	seedWorkerRatings(t, client, farFiveStar, shortTime.ID, 5, 5, 5, 5, 5)
+	setWorkerOnlineDirect(t, client, &farFiveProfile, farLat, originLng, now)
+
+	closeOneStar, closeOneProfile := createSexWorkerFixture(t, client, workerFixtureOptions{
+		displayName: "Close One Star",
+		verified:    true,
+		withCover:   true,
+		rates:       map[string]int{"short-time": 4000},
+	})
+	seedWorkerRatings(t, client, closeOneStar, shortTime.ID, 1, 1, 1, 1, 1)
+	setWorkerOnlineDirect(t, client, &closeOneProfile, closeLat, originLng, now)
+
+	nearbyFiveStar, nearbyFiveProfile := createSexWorkerFixture(t, client, workerFixtureOptions{
+		displayName: "Nearby Five Star",
+		verified:    true,
+		withCover:   true,
+		rates:       map[string]int{"short-time": 4000},
+	})
+	seedWorkerRatings(t, client, nearbyFiveStar, shortTime.ID, 5, 5, 5, 5, 5)
+	setWorkerOnlineDirect(t, client, &nearbyFiveProfile, nearbyLat, originLng, now)
+
+	closeUnrated, closeUnratedProfile := createSexWorkerFixture(t, client, workerFixtureOptions{
+		displayName: "Close Unrated",
+		verified:    true,
+		withCover:   true,
+		rates:       map[string]int{"short-time": 4000},
+	})
+	setWorkerOnlineDirect(t, client, &closeUnratedProfile, closeLat, originLng, now)
+
+	wantOrder := []int64{closeUnrated.ID, nearbyFiveStar.ID, closeOneStar.ID, farFiveStar.ID}
+
+	// Verify actions.ScanNearbyWorkers directly.
+	cards, totalCount, err := actions.ScanNearbyWorkers(client.Context(), actions.ScanParams{
+		ViewerID: enjoyer.ID,
+		Lat:      originLat,
+		Lng:      originLng,
+		RadiusKM: 10,
+	})
+	if err != nil {
+		t.Fatalf("ScanNearbyWorkers: %v", err)
+	}
+	if totalCount != 4 || len(cards) != 4 {
+		t.Fatalf("got len=%d totalCount=%d, want 4/4", len(cards), totalCount)
+	}
+	for i, wantID := range wantOrder {
+		if cards[i].WorkerID != wantID {
+			t.Fatalf("cards[%d].WorkerID = %d, want %d (got [%d, %d, %d, %d])",
+				i, cards[i].WorkerID, wantID, cards[0].WorkerID, cards[1].WorkerID, cards[2].WorkerID, cards[3].WorkerID)
+		}
+	}
+
+	// Verify GET /scan Inertia response matches the exact cross-distance ranking.
+	client.ActingAs(&enjoyer).
+		Get(fmt.Sprintf("/scan?lat=%f&lng=%f&radius_km=10", originLat, originLng)).
+		AssertOK().
+		AssertInertia("Enjoyer/Scan").
+		AssertProp("totalCount", 4).
+		AssertPropCount("results", 4).
+		AssertProp("results.0.worker_id", closeUnrated.ID).
+		AssertProp("results.1.worker_id", nearbyFiveStar.ID).
+		AssertProp("results.2.worker_id", closeOneStar.ID).
+		AssertProp("results.3.worker_id", farFiveStar.ID)
+}
+
+func TestScanCustomLimitAndNoLocationTotalCount(t *testing.T) {
+	client := tests.New(t)
+	now := date.Now(client.Context()).UTC()
+
+	enjoyer := client.Create(factories.User.State(factories.SexEnjoyer))
+
+	// Without coordinates, /scan returns hasLocation=false, totalCount=0, and empty results.
+	client.ActingAs(&enjoyer).
+		Get("/scan").
+		AssertOK().
+		AssertInertia("Enjoyer/Scan").
+		AssertProp("hasLocation", false).
+		AssertProp("totalCount", 0).
+		AssertPropCount("results", 0)
+
+	originLat, originLng := -1.2921, 36.8219
+
+	// Create 5 Online Sex Workers from farthest (~5 km) to nearest (~1 km).
+	offsets := []float64{0.045, 0.036, 0.027, 0.018, 0.009}
+	createdIDs := make([]int64, len(offsets))
+	for i, dLat := range offsets {
+		worker, profile := createSexWorkerFixture(t, client, workerFixtureOptions{
+			displayName: fmt.Sprintf("Limit Worker %d", i+1),
+			verified:    true,
+			withCover:   true,
+			rates:       map[string]int{"short-time": 3000},
+		})
+		setWorkerOnlineDirect(t, client, &profile, originLat+dLat, originLng, now)
+		createdIDs[i] = worker.ID
+	}
+
+	// Custom Limit: 3 returns only the top-3 ranked workers (nearest 3) while totalCount reports all 5.
+	cards, totalCount, err := actions.ScanNearbyWorkers(client.Context(), actions.ScanParams{
+		ViewerID: enjoyer.ID,
+		Lat:      originLat,
+		Lng:      originLng,
+		RadiusKM: 10,
+		Limit:    3,
+	})
+	if err != nil {
+		t.Fatalf("ScanNearbyWorkers with Limit=3: %v", err)
+	}
+	if len(cards) != 3 {
+		t.Fatalf("len(cards) = %d, want 3", len(cards))
+	}
+	if totalCount != 5 {
+		t.Fatalf("totalCount = %d, want 5", totalCount)
+	}
+
+	wantTopThree := []int64{createdIDs[4], createdIDs[3], createdIDs[2]}
+	for i, wantID := range wantTopThree {
+		if cards[i].WorkerID != wantID {
+			t.Fatalf("top-3 card[%d].WorkerID = %d, want %d (got [%d, %d, %d])",
+				i, cards[i].WorkerID, wantID, cards[0].WorkerID, cards[1].WorkerID, cards[2].WorkerID)
+		}
+	}
+}
+
+func TestScanDefaultCapReturnsTopFiftyWithTotalCount(t *testing.T) {
+	client := tests.New(t)
+	now := date.Now(client.Context()).UTC()
+
+	enjoyer := client.Create(factories.User.State(factories.SexEnjoyer))
+	shortTime, err := factories.FindServiceBySlug(client.Context(), "short-time")
+	if err != nil {
+		t.Fatalf("find short-time service: %v", err)
+	}
+
+	originLat, originLng := -1.2921, 36.8219
+
+	// Seed 2 clearly lowest-ranked workers FIRST (far ~9 km + 1★×3 ratings, score ~0.275)
+	// so their exclusion proves ranking—not insertion order—determines the 50-result cap.
+	farLow1, farLowProfile1 := createSexWorkerFixture(t, client, workerFixtureOptions{
+		displayName: "Far Low One",
+		verified:    true,
+		withCover:   true,
+		rates:       map[string]int{"short-time": 3000},
+	})
+	seedWorkerRatings(t, client, farLow1, shortTime.ID, 1, 1, 1)
+	setWorkerOnlineDirect(t, client, &farLowProfile1, -1.2111, originLng, now)
+
+	farLow2, farLowProfile2 := createSexWorkerFixture(t, client, workerFixtureOptions{
+		displayName: "Far Low Two",
+		verified:    true,
+		withCover:   true,
+		rates:       map[string]int{"short-time": 3000},
+	})
+	seedWorkerRatings(t, client, farLow2, shortTime.ID, 1, 1, 1)
+	setWorkerOnlineDirect(t, client, &farLowProfile2, -1.2129, originLng, now)
+
+	// Seed 49 unrated Online Sex Workers between ~1.0 km and ~5.8 km (scores ~0.70 down to ~0.45).
+	for i := range 49 {
+		_, profile := createSexWorkerFixture(t, client, workerFixtureOptions{
+			displayName: fmt.Sprintf("Mid Online %02d", i+1),
+			verified:    true,
+			withCover:   true,
+			rates:       map[string]int{"short-time": 3500},
+		})
+		lat := originLat + 0.009 + float64(i)*0.0009
+		setWorkerOnlineDirect(t, client, &profile, lat, originLng, now)
+	}
+
+	// Seed 1 top-ranked worker LAST (~0.2 km + 5★×5 ratings, score ~0.906).
+	topWorker, topProfile := createSexWorkerFixture(t, client, workerFixtureOptions{
+		displayName: "Top Ranked Star",
+		verified:    true,
+		withCover:   true,
+		rates:       map[string]int{"short-time": 4000},
+	})
+	seedWorkerRatings(t, client, topWorker, shortTime.ID, 5, 5, 5, 5, 5)
+	setWorkerOnlineDirect(t, client, &topProfile, -1.2903, originLng, now)
+
+	// GET /scan caps results to actions.MaxScanResults (50) while reporting totalCount = 52.
+	res := client.ActingAs(&enjoyer).
+		Get(fmt.Sprintf("/scan?lat=%f&lng=%f&radius_km=10", originLat, originLng)).
+		AssertOK().
+		AssertInertia("Enjoyer/Scan").
+		AssertProp("hasLocation", true).
+		AssertProp("totalCount", 52).
+		AssertPropCount("results", actions.MaxScanResults).
+		AssertProp("results.0.worker_id", topWorker.ID).
+		AssertProp("results.0.rating_average", 5.0).
+		AssertProp("results.0.rating_count", 5)
+
+	results := res.Prop[[]actions.ScanResultCard]("results")
+	if len(results) != actions.MaxScanResults {
+		t.Fatalf("len(results) = %d, want %d", len(results), actions.MaxScanResults)
+	}
+	for _, card := range results {
+		if card.WorkerID == farLow1.ID || card.WorkerID == farLow2.ID {
+			t.Fatalf("expected low-ranked far worker %d to be excluded by %d-result cap", card.WorkerID, actions.MaxScanResults)
+		}
+	}
 }

@@ -101,3 +101,13 @@ export function getEcho(): Echo<'reverb'> | null {
 export function getEchoSocketId(): string | undefined {
     return getEcho()?.socketId();
 }
+
+export function isEchoConnected(): boolean {
+    const echo = getEcho();
+    if (!echo) {
+        return false;
+    }
+
+    const connector = echo.connector as { pusher?: { connection?: { state?: string } } } | undefined;
+    return connector?.pusher?.connection?.state === 'connected';
+}

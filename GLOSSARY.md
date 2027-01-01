@@ -31,7 +31,7 @@ _Avoid_: Album, portfolio, feed
 ## Discovery & Availability
 
 **Scan**:
-A proximity search initiated by a **Sex Enjoyer** that surfaces nearby **Online** **Sex Workers** sorted by approximate distance, filterable by **Service** and maximum **Rate**.
+A proximity search initiated by a **Sex Enjoyer** that surfaces nearby **Online** **Sex Workers** by approximate location and approximate distance, filterable by **Service** and maximum **Rate**.
 _Avoid_: Search, radar, browse
 
 **Worker Availability**:

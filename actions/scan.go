@@ -19,7 +19,14 @@ const (
 	DefaultScanRadiusKM = 10.0
 	MinScanRadiusKM     = 1.0
 	MaxScanRadiusKM     = 25.0
+	MaxScanResults      = 50
 	FuzzyZoneRadiusM    = 750
+
+	scanDistanceWeight     = 0.60
+	scanRatingWeight       = 0.40
+	scanDistanceHalfLifeKM = 3.0
+	scanRatingPriorMean    = 3.5
+	scanRatingPriorWeight  = 3.0
 
 	earthRadiusKM  = 6371.0
 	fuzzyGridStep  = 0.01
@@ -33,6 +40,9 @@ const haversineDistanceSQL = `6371.0 * 2.0 * asin(sqrt(LEAST(1.0, GREATEST(0.0,
 	* power(sin(radians(p.presence_lng - ?) / 2.0), 2)
 ))))`
 
+const scanRankScoreSQL = `(?::double precision * (1.0::double precision / (1.0::double precision + GREATEST(0.0::double precision, nearby.distance_km::double precision) / ?::double precision)))
++ (?::double precision * (((?::double precision * ?::double precision + coalesce(rating_stats.rating_sum, 0)::double precision) / (?::double precision + coalesce(rating_stats.rating_count, 0)::double precision) - 1.0::double precision) / 4.0::double precision))`
+
 type ScanParams struct {
 	ViewerID   int64
 	Lat        float64
@@ -40,6 +50,7 @@ type ScanParams struct {
 	RadiusKM   float64
 	ServiceID  *int64
 	MaxRateKES *int
+	Limit      int
 }
 
 type ScanServiceSummary struct {
@@ -73,6 +84,10 @@ type nearbyWorkerRow struct {
 	PresenceLat       float64    `db:"presence_lat"`
 	PresenceLng       float64    `db:"presence_lng"`
 	DistanceKM        float64    `db:"distance_km"`
+	RatingAvg         float64    `db:"rating_avg"`
+	RatingCount       int        `db:"rating_count"`
+	RankScore         float64    `db:"rank_score"`
+	TotalCount        int        `db:"total_count"`
 }
 
 type scanWorkerServiceRow struct {
@@ -165,9 +180,24 @@ func signedJitter(bits uint64) float64 {
 	return sign * (fuzzyMinJitter + unit*(fuzzyMaxJitter-fuzzyMinJitter))
 }
 
-func ScanNearbyWorkers(ctx context.Context, params ScanParams) ([]ScanResultCard, error) {
+func ScanRankScore(distanceKM, ratingSum float64, ratingCount int) float64 {
+	if distanceKM < 0 {
+		distanceKM = 0
+	}
+	if ratingCount < 0 {
+		ratingCount = 0
+	}
+
+	distanceScore := 1.0 / (1.0 + distanceKM/scanDistanceHalfLifeKM)
+	bayesianMean := (scanRatingPriorMean*scanRatingPriorWeight + ratingSum) / (scanRatingPriorWeight + float64(ratingCount))
+	ratingScore := (bayesianMean - 1.0) / 4.0
+
+	return scanDistanceWeight*distanceScore + scanRatingWeight*ratingScore
+}
+
+func ScanNearbyWorkers(ctx context.Context, params ScanParams) ([]ScanResultCard, int, error) {
 	if err := validateCoordinates(params.Lat, params.Lng); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	radius := params.RadiusKM
@@ -175,6 +205,11 @@ func ScanNearbyWorkers(ctx context.Context, params ScanParams) ([]ScanResultCard
 		radius = DefaultScanRadiusKM
 	} else {
 		radius = clampScanRadius(radius)
+	}
+
+	limit := params.Limit
+	if limit <= 0 {
+		limit = MaxScanResults
 	}
 
 	latDelta := (radius / 111.045) + 0.01
@@ -249,29 +284,57 @@ func ScanNearbyWorkers(ctx context.Context, params ScanParams) ([]ScanResultCard
 
 	inner = inner.WhereExists(svcSub)
 
+	ratingStats := db.Table("ratings").
+		Select("ratee_id").
+		SelectRaw("coalesce(sum(score), 0)::double precision as rating_sum").
+		SelectRaw("coalesce(avg(score), 0)::double precision as rating_avg").
+		SelectRaw("count(*)::bigint as rating_count").
+		GroupBy("ratee_id")
+
 	rows, err := db.TableSub(inner, "nearby").
-		WhereLe("distance_km", radius).
-		OrderBy("distance_km").
-		OrderBy("profile_id").
+		LeftJoinSub(ratingStats, "rating_stats", "rating_stats.ratee_id", "=", "nearby.worker_id").
+		Select(
+			"nearby.profile_id",
+			"nearby.worker_id",
+			"nearby.display_name",
+			"nearby.date_of_birth",
+			"nearby.verified_birth_year",
+			"nearby.presence_lat",
+			"nearby.presence_lng",
+			"nearby.distance_km",
+		).
+		SelectRaw("coalesce(rating_stats.rating_avg, 0)::double precision as rating_avg").
+		SelectRaw("coalesce(rating_stats.rating_count, 0)::bigint as rating_count").
+		SelectRaw(
+			scanRankScoreSQL+" as rank_score",
+			scanDistanceWeight,
+			scanDistanceHalfLifeKM,
+			scanRatingWeight,
+			scanRatingPriorMean,
+			scanRatingPriorWeight,
+			scanRatingPriorWeight,
+		).
+		SelectRaw("count(*) over() as total_count").
+		WhereLe("nearby.distance_km", radius).
+		OrderByDesc("rank_score").
+		OrderBy("nearby.distance_km").
+		OrderByRaw("coalesce(rating_stats.rating_count, 0) desc").
+		OrderBy("nearby.profile_id").
+		Limit(limit).
 		Get[nearbyWorkerRow](ctx)
 	if err != nil {
-		return nil, fmt.Errorf("scan nearby sex workers: %w", err)
+		return nil, 0, fmt.Errorf("scan nearby sex workers: %w", err)
 	}
 
 	if len(rows) == 0 {
-		return []ScanResultCard{}, nil
+		return []ScanResultCard{}, 0, nil
 	}
+
+	totalCount := rows[0].TotalCount
 
 	profileIDs := make([]int64, len(rows))
-	workerIDs := make([]int64, len(rows))
 	for i, row := range rows {
 		profileIDs[i] = row.ProfileID
-		workerIDs[i] = row.WorkerID
-	}
-
-	ratingsByWorker, err := RatingAggregatesForUsers(ctx, workerIDs)
-	if err != nil {
-		return nil, err
 	}
 
 	covers, err := model.Query[models.GalleryPhoto]().
@@ -279,7 +342,7 @@ func ScanNearbyWorkers(ctx context.Context, params ScanParams) ([]ScanResultCard
 		WhereEq("is_cover", true).
 		Get(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("load scan cover photos: %w", err)
+		return nil, 0, fmt.Errorf("load scan cover photos: %w", err)
 	}
 
 	coverByProfile := make(map[int64]string, len(covers))
@@ -303,7 +366,7 @@ func ScanNearbyWorkers(ctx context.Context, params ScanParams) ([]ScanResultCard
 		OrderBy("s.id").
 		Get[scanWorkerServiceRow](ctx)
 	if err != nil {
-		return nil, fmt.Errorf("load scan worker services: %w", err)
+		return nil, 0, fmt.Errorf("load scan worker services: %w", err)
 	}
 
 	servicesByProfile := make(map[int64][]ScanServiceSummary, len(rows))
@@ -342,7 +405,11 @@ func ScanNearbyWorkers(ctx context.Context, params ScanParams) ([]ScanResultCard
 			workerServices = []ScanServiceSummary{}
 		}
 
-		ratingAgg := ratingsByWorker[row.WorkerID]
+		var ratingAverage *float64
+		if row.RatingCount > 0 {
+			rounded := math.Round(row.RatingAvg*10) / 10
+			ratingAverage = &rounded
+		}
 
 		cards = append(cards, ScanResultCard{
 			WorkerID:              row.WorkerID,
@@ -356,12 +423,12 @@ func ScanNearbyWorkers(ctx context.Context, params ScanParams) ([]ScanResultCard
 			ZoneRadiusM:           FuzzyZoneRadiusM,
 			MinRateKES:            minRate,
 			Services:              workerServices,
-			RatingAverage:         ratingAgg.Average,
-			RatingCount:           ratingAgg.Count,
+			RatingAverage:         ratingAverage,
+			RatingCount:           row.RatingCount,
 		})
 	}
 
-	return cards, nil
+	return cards, totalCount, nil
 }
 
 func workerAge(dob *time.Time, verifiedBirthYear *int, now time.Time) int {

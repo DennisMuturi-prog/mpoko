@@ -63,6 +63,11 @@ func Show(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	pendingPokes, pendingPokesCount, err := actions.ListUnattendedIncomingPokes(r, user.ID, actions.DashboardRecentPokesLimit)
+	if err != nil {
+		return web.Fail(err)
+	}
+
 	var activeLinkUpConversationID *int64
 	if profile.Availability == models.AvailabilityBusy {
 		activeLinkUp, err := model.Query[models.LinkUp]().
@@ -88,6 +93,8 @@ func Show(r *web.Request) *web.Response {
 			GalleryPhotosCount:   galleryPhotosCount,
 		},
 		"readiness":                  readiness,
+		"pendingPokes":               pendingPokes,
+		"pendingPokesCount":          pendingPokesCount,
 		"heartbeatIntervalSeconds":   int(svc.OnlineHeartbeatInterval.Seconds()),
 		"activeLinkUpConversationId": activeLinkUpConversationID,
 	}

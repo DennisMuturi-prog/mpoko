@@ -1,36 +1,35 @@
 import { expect, test } from '@playwright/test';
 
 import {
+    configureWorkerProfile,
     createDeniedGeolocationContext,
     createMobileContext,
-    createRunId,
+    getEnjoyerAccount,
+    getWorkerAccount,
+    goOfflineFromWorkerDashboard,
+    loginAccount,
     NAIROBI_ENJOYER_COORDS,
-    registerAccount,
-    verifyWorkerAndCompleteProfile,
 } from './helpers';
 
 test('location permission asks just-in-time with clear rationale and shows recovery UX when denied', async ({
     browser,
 }) => {
-    const runId = createRunId('geodeny');
+    const worker = getWorkerAccount(4);
+    const enjoyer = getEnjoyerAccount(4);
 
     // 1. Verified, profile-complete Sex Worker taps Go Online -> sees rationale modal first -> browser denies -> clear recovery UX.
     const workerContext = await createDeniedGeolocationContext(browser);
     try {
         const workerPage = await workerContext.newPage();
 
-        await registerAccount(workerPage, {
-            role: 'sex_worker',
-            displayName: `Amina ${runId}`,
-            email: `worker-${runId}@example.com`,
-        });
-        await verifyWorkerAndCompleteProfile(workerPage, {
+        await loginAccount(workerPage, worker);
+        await configureWorkerProfile(workerPage, {
             bio: 'Ready to go Online once location access is granted.',
             serviceName: 'Short Time',
             rateKes: 3000,
         });
 
-        await workerPage.goto('/worker');
+        await goOfflineFromWorkerDashboard(workerPage);
         await workerPage.getByRole('button', { name: 'Go Online' }).click();
 
         const workerModal = workerPage.getByRole('dialog', { name: 'Why Mpoko needs your location' });
@@ -60,11 +59,7 @@ test('location permission asks just-in-time with clear rationale and shows recov
     try {
         const enjoyerPage = await enjoyerContext.newPage();
 
-        await registerAccount(enjoyerPage, {
-            role: 'sex_enjoyer',
-            displayName: `Dante ${runId}`,
-            email: `enjoyer-${runId}@example.com`,
-        });
+        await loginAccount(enjoyerPage, enjoyer);
 
         // No ambush alert on initial load before user taps Scan.
         await expect(enjoyerPage.getByRole('alert')).toHaveCount(0);
@@ -97,31 +92,24 @@ test('location permission asks just-in-time with clear rationale and shows recov
     }
 });
 
-test('granted location hides Use My Location and keeps pulsing Scan Local Area ready without rationale modal', async ({
-    browser,
-}) => {
-    const runId = createRunId('geogranted');
+test('granted location auto-scans without rationale modal and lets Refresh run immediately', async ({ browser }) => {
+    const enjoyer = getEnjoyerAccount(5);
     const context = await createMobileContext(browser, NAIROBI_ENJOYER_COORDS);
 
     try {
         const page = await context.newPage();
 
-        await registerAccount(page, {
-            role: 'sex_enjoyer',
-            displayName: `Sanaa ${runId}`,
-            email: `granted-${runId}@example.com`,
-        });
+        await loginAccount(page, enjoyer);
 
         await expect(page).toHaveURL(/\/scan\?.*lat=/);
         await expect(page.getByRole('button', { name: 'Use My Location' })).toHaveCount(0);
-        await expect(page.getByText('Location Ready', { exact: true })).toBeVisible();
+        await expect(page.getByRole('dialog', { name: 'Why Mpoko needs your location' })).toHaveCount(0);
 
-        const scanCta = page.getByRole('button', { name: 'Scan Local Area' });
-        await expect(scanCta).toBeVisible();
-        await expect(scanCta).toHaveClass(/mpoko-scan-pulse-button/);
+        const refreshBtn = page.getByRole('button', { name: 'Refresh Scan' });
+        await expect(refreshBtn).toBeVisible();
 
-        // Tapping Scan when already granted runs immediately without showing the rationale modal.
-        await scanCta.click();
+        // Tapping Refresh when already granted runs immediately without showing the rationale modal.
+        await refreshBtn.click();
         await expect(page.getByRole('dialog', { name: 'Why Mpoko needs your location' })).toHaveCount(0);
         await expect(page).toHaveURL(/\/scan\?.*lat=/);
     } finally {

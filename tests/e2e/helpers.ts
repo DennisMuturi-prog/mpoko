@@ -1,6 +1,12 @@
+import { randomBytes } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
 import { type Browser, type BrowserContext, expect, type Page } from '@playwright/test';
 
 export const BASE_URL = process.env.E2E_BASE_URL || 'http://127.0.0.1:8123';
+
+export const E2E_ACCOUNTS_PATH = resolve(process.cwd(), 'tests/e2e/.e2e-accounts.json');
 
 export const NAIROBI_WORKER_COORDS = {
     latitude: -1.2921,
@@ -11,6 +17,24 @@ export const NAIROBI_ENJOYER_COORDS = {
     latitude: -1.296,
     longitude: 36.825,
 } as const;
+
+export interface E2EAccountCredential {
+    slot: number;
+    display_name: string;
+    email: string;
+    password: string;
+    role: 'sex_worker' | 'sex_enjoyer';
+    date_of_birth: string;
+    verified?: boolean;
+    location_name?: string;
+    latitude?: number;
+    longitude?: number;
+}
+
+export interface E2ECredentialsFile {
+    workers: E2EAccountCredential[];
+    enjoyers: E2EAccountCredential[];
+}
 
 // Standard 1x1 opaque PNG (valid IHDR/IDAT/IEND with valid CRCs; passes Go png.Decode).
 const VALID_PNG_BASE64 =
@@ -23,6 +47,68 @@ export function createValidPngBuffer(): Buffer {
 export function createRunId(prefix: string): string {
     const suffix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     return `${prefix}-${suffix}`;
+}
+
+export function createTestPassword(): string {
+    return process.env.E2E_TEST_PASSWORD ?? `${randomBytes(12).toString('base64url')}!A1`;
+}
+
+let cachedCredentials: E2ECredentialsFile | null = null;
+
+export function getE2ECredentials(): E2ECredentialsFile {
+    if (cachedCredentials) {
+        return cachedCredentials;
+    }
+
+    if (!existsSync(E2E_ACCOUNTS_PATH)) {
+        throw new Error(
+            `Missing ${E2E_ACCOUNTS_PATH}. Run "go run . e2e:prepare" or "npm run test:e2e" to generate reusable E2E accounts.`,
+        );
+    }
+
+    const parsed = JSON.parse(readFileSync(E2E_ACCOUNTS_PATH, 'utf8')) as E2ECredentialsFile;
+    if (!Array.isArray(parsed.workers) || parsed.workers.length === 0) {
+        throw new Error(`Invalid E2E credentials file at ${E2E_ACCOUNTS_PATH}: expected workers array.`);
+    }
+    if (!Array.isArray(parsed.enjoyers) || parsed.enjoyers.length === 0) {
+        throw new Error(`Invalid E2E credentials file at ${E2E_ACCOUNTS_PATH}: expected enjoyers array.`);
+    }
+
+    cachedCredentials = parsed;
+    return parsed;
+}
+
+export function getWorkerAccount(slot: number): E2EAccountCredential {
+    const creds = getE2ECredentials();
+    const account = creds.workers.find((item) => item.slot === slot);
+    if (!account) {
+        throw new Error(`No pre-determined Sex Worker account found for slot ${slot} in ${E2E_ACCOUNTS_PATH}.`);
+    }
+    return account;
+}
+
+export function getWorkerCoords(worker: E2EAccountCredential): { latitude: number; longitude: number } {
+    if (typeof worker.latitude === 'number' && typeof worker.longitude === 'number') {
+        return { latitude: worker.latitude, longitude: worker.longitude };
+    }
+    return { ...NAIROBI_WORKER_COORDS };
+}
+
+export function getNearbyEnjoyerCoords(worker: E2EAccountCredential): { latitude: number; longitude: number } {
+    const coords = getWorkerCoords(worker);
+    return {
+        latitude: Number((coords.latitude - 0.0035).toFixed(4)),
+        longitude: Number((coords.longitude + 0.003).toFixed(4)),
+    };
+}
+
+export function getEnjoyerAccount(slot: number): E2EAccountCredential {
+    const creds = getE2ECredentials();
+    const account = creds.enjoyers.find((item) => item.slot === slot);
+    if (!account) {
+        throw new Error(`No pre-determined Sex Enjoyer account found for slot ${slot} in ${E2E_ACCOUNTS_PATH}.`);
+    }
+    return account;
 }
 
 async function stubMapTiles(context: BrowserContext): Promise<void> {
@@ -114,6 +200,19 @@ export function waitForChannelAuth(page: Page, channelPrefix: string): Promise<v
         });
 }
 
+export async function loginAccount(
+    page: Page,
+    account: Pick<E2EAccountCredential, 'email' | 'password' | 'role'>,
+): Promise<void> {
+    await page.goto('/login');
+    await page.fill('#email', account.email);
+    await page.fill('#password', account.password);
+    await page.getByRole('button', { name: 'Sign In' }).click();
+
+    const expectedPath = account.role === 'sex_worker' ? /\/worker$/ : /\/scan/;
+    await expect(page).toHaveURL(expectedPath);
+}
+
 export interface RegisterAccountInput {
     role: 'sex_worker' | 'sex_enjoyer';
     displayName: string;
@@ -123,7 +222,7 @@ export interface RegisterAccountInput {
 }
 
 export async function registerAccount(page: Page, input: RegisterAccountInput): Promise<void> {
-    const password = input.password ?? 'MpokoTestPass!123';
+    const password = input.password ?? createTestPassword();
     const dob = input.dateOfBirth ?? '1997-05-14';
 
     await page.goto('/register');
@@ -145,54 +244,96 @@ export interface WorkerServiceSetup {
 }
 
 export interface WorkerProfileSetupInput {
+    displayName?: string;
     bio: string;
     serviceName?: string;
     rateKes?: number;
     services?: WorkerServiceSetup[];
 }
 
-export async function verifyWorkerAndCompleteProfile(page: Page, input: WorkerProfileSetupInput): Promise<void> {
+export async function configureWorkerProfile(page: Page, input: WorkerProfileSetupInput): Promise<void> {
     const configuredServices: WorkerServiceSetup[] =
         input.services && input.services.length > 0
             ? input.services
             : [{ name: input.serviceName ?? 'Short Time', rateKes: input.rateKes ?? 3500 }];
 
-    // Complete local Fake Verification (18+).
-    await page.getByRole('button', { name: 'Start Verification' }).click();
-    await expect(page).toHaveURL(/\/worker\/verification\/fake/);
-    await page.getByRole('button', { name: 'Approve (18+)' }).click();
-    await expect(page).toHaveURL(/\/worker$/);
-    await expect(page.getByText('Identity and 18+ Verification passed', { exact: true })).toBeVisible();
+    const desiredByName = new Map<string, number>(configuredServices.map((item) => [item.name.trim(), item.rateKes]));
 
-    // Complete profile bio, Services + KES Rates, and Scan Cover photo.
     await page.goto('/worker/profile');
+    if (input.displayName !== undefined) {
+        await page.fill('#display_name', input.displayName);
+    }
     await page.fill('#bio', input.bio);
     await page.getByRole('button', { name: 'Save Profile' }).click();
     await expect(page.getByRole('status')).toBeVisible();
 
-    for (const service of configuredServices) {
-        const exactName = new RegExp(`^${service.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
-        const serviceCard = page
-            .locator('form div.rounded-xl')
-            .filter({ has: page.locator('label span', { hasText: exactName }) })
-            .first();
-        await serviceCard.locator('input[type="checkbox"]').check();
-        await serviceCard.locator('input[id^="service-rate-"]').fill(String(service.rateKes));
+    const serviceCards = page.locator('form div.rounded-xl').filter({ has: page.locator('input[type="checkbox"]') });
+    const cardCount = await serviceCards.count();
+
+    for (let i = 0; i < cardCount; i++) {
+        const card = serviceCards.nth(i);
+        const name = ((await card.locator('label span').first().innerText()) ?? '').trim();
+        const checkbox = card.locator('input[type="checkbox"]');
+        const desiredRate = desiredByName.get(name);
+
+        if (desiredRate !== undefined) {
+            await checkbox.check();
+            await card.locator('input[id^="service-rate-"]').fill(String(desiredRate));
+        } else if (await checkbox.isChecked()) {
+            await checkbox.uncheck();
+        }
     }
+
     await page.getByRole('button', { name: 'Save Services & Rates' }).click();
     await expect(page.getByRole('status')).toBeVisible();
 
-    await page.locator('#gallery-photo-upload').setInputFiles({
-        name: 'cover.png',
-        mimeType: 'image/png',
-        buffer: createValidPngBuffer(),
-    });
-    await page.getByRole('button', { name: 'Upload Photo' }).click();
-    await expect(page.getByText('Scan Cover', { exact: true })).toBeVisible();
+    const scanCoverBadge = page.getByText('Scan Cover', { exact: true });
+    if ((await scanCoverBadge.count()) === 0) {
+        await page.locator('#gallery-photo-upload').setInputFiles({
+            name: 'cover.png',
+            mimeType: 'image/png',
+            buffer: createValidPngBuffer(),
+        });
+        await page.getByRole('button', { name: 'Upload Photo' }).click();
+        await expect(scanCoverBadge).toBeVisible();
+    }
+}
+
+export async function verifyWorkerAndCompleteProfile(page: Page, input: WorkerProfileSetupInput): Promise<void> {
+    // Complete local Fake Verification (18+) if the account is not already verified.
+    const startVerificationBtn = page.getByRole('button', { name: 'Start Verification' });
+    if ((await startVerificationBtn.count()) > 0) {
+        await startVerificationBtn.click();
+        await expect(page).toHaveURL(/\/worker\/verification\/fake/);
+        await page.getByRole('button', { name: 'Approve (18+)' }).click();
+        await expect(page).toHaveURL(/\/worker$/);
+        await expect(page.getByText('Verification approved. You are now Verified.', { exact: true })).toBeVisible();
+        await expect(startVerificationBtn).toHaveCount(0);
+    }
+
+    await configureWorkerProfile(page, input);
 }
 
 export async function goOnlineFromWorkerDashboard(page: Page): Promise<void> {
     await page.goto('/worker');
+    const goOfflineBtn = page.getByRole('button', { name: 'Go Offline' });
+    if ((await goOfflineBtn.count()) > 0) {
+        return;
+    }
+
     await page.getByRole('button', { name: 'Go Online' }).click();
-    await expect(page.getByRole('button', { name: 'Go Offline' })).toBeVisible();
+    await expect(goOfflineBtn).toBeVisible();
+}
+
+export async function goOfflineFromWorkerDashboard(page: Page): Promise<void> {
+    try {
+        await page.goto('/worker');
+        const goOfflineBtn = page.getByRole('button', { name: 'Go Offline' });
+        if ((await goOfflineBtn.count()) > 0) {
+            await goOfflineBtn.click();
+            await expect(page.getByRole('button', { name: 'Go Online' })).toBeVisible();
+        }
+    } catch {
+        // Ignore teardown failures if the test already failed or closed the page.
+    }
 }

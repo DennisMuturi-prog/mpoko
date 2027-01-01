@@ -8,6 +8,7 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/db/postgres"
 	"go.laravel.com/inertia"
+	"go.laravel.com/vite"
 	"go.laravel.com/web"
 
 	"app/commands"
@@ -36,6 +37,7 @@ func Options() laravel.Options {
 
 			m.Web.Append(inertia.Middleware{
 				Share:          share,
+				Version:        inertiaVersion,
 				ErrorPage:      "Error",
 				EncryptHistory: true,
 			})
@@ -60,6 +62,17 @@ func Options() laravel.Options {
 
 type sharedWorkerAvailabilityRow struct {
 	Availability models.WorkerAvailability `db:"availability"`
+}
+
+func inertiaVersion(r *web.Request) string {
+	v := vite.From(r)
+	if _, hot := v.HotURL(); hot {
+		return "dev"
+	}
+
+	hash, _ := v.ManifestHash()
+
+	return hash
 }
 
 func share(r *web.Request) (inertia.Props, error) {

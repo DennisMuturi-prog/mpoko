@@ -54,13 +54,12 @@ import (
 )
 
 func Web(route *routing.Router, cfg *config.Config) {
-	route.Get("/", welcome.Show).Name("home")
-
 	route.Post("/webhooks/verification", verificationwebhooks.Store).
 		Name("webhooks.verification.store").
 		Without(middleware.ValidateCSRFToken{})
 
 	guest := route.Middleware(authguard.RedirectIfAuthenticated{})
+	guest.Get("/", welcome.Show).Name("home")
 	guest.Get("/register", registrations.Create).Name("register")
 	guest.Post("/register", registrations.Store)
 	guest.Get("/login", sessions.Create).Name("login")

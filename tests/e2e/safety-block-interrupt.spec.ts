@@ -1,39 +1,34 @@
 import { expect, test } from '@playwright/test';
 
 import {
+    configureWorkerProfile,
     createMobileContext,
-    createRunId,
+    getEnjoyerAccount,
+    getNearbyEnjoyerCoords,
+    getWorkerAccount,
+    getWorkerCoords,
     goOnlineFromWorkerDashboard,
-    NAIROBI_ENJOYER_COORDS,
-    NAIROBI_WORKER_COORDS,
-    registerAccount,
-    verifyWorkerAndCompleteProfile,
+    loginAccount,
     waitForChannelAuth,
 } from './helpers';
 
 test('safety Block interrupts active En Route Link-Up live, stops location sharing, closes Conversation, and hides from Scan', async ({
     browser,
 }) => {
-    const runId = createRunId('block');
-    const workerDisplayName = `Zuri ${runId}`;
-    const enjoyerDisplayName = `Tariq ${runId}`;
-    const workerEmail = `worker-${runId}@example.com`;
-    const enjoyerEmail = `enjoyer-${runId}@example.com`;
+    const worker = getWorkerAccount(3);
+    const enjoyer = getEnjoyerAccount(3);
+    const workerDisplayName = worker.display_name;
+    const enjoyerDisplayName = enjoyer.display_name;
 
-    const workerContext = await createMobileContext(browser, NAIROBI_WORKER_COORDS);
-    const enjoyerContext = await createMobileContext(browser, NAIROBI_ENJOYER_COORDS);
+    const workerContext = await createMobileContext(browser, getWorkerCoords(worker));
+    const enjoyerContext = await createMobileContext(browser, getNearbyEnjoyerCoords(worker));
+    const workerPage = await workerContext.newPage();
+    const enjoyerPage = await enjoyerContext.newPage();
 
     try {
-        const workerPage = await workerContext.newPage();
-        const enjoyerPage = await enjoyerContext.newPage();
-
         // 1. Verified Online Sex Worker.
-        await registerAccount(workerPage, {
-            role: 'sex_worker',
-            displayName: workerDisplayName,
-            email: workerEmail,
-        });
-        await verifyWorkerAndCompleteProfile(workerPage, {
+        await loginAccount(workerPage, worker);
+        await configureWorkerProfile(workerPage, {
             bio: 'Verified Nairobi outcall profile.',
             serviceName: 'Short Time',
             rateKes: 4000,
@@ -44,18 +39,29 @@ test('safety Block interrupts active En Route Link-Up live, stops location shari
         await workerPage.goto('/worker/pokes');
         await workerPokesAuth;
 
-        // 2. Sex Enjoyer discovers Sex Worker in Scan and sends Poke.
-        await registerAccount(enjoyerPage, {
-            role: 'sex_enjoyer',
-            displayName: enjoyerDisplayName,
-            email: enjoyerEmail,
-        });
+        // 2. Sex Enjoyer discovers Sex Worker in Map-First Scan and sends Poke.
+        await loginAccount(enjoyerPage, enjoyer);
 
-        const workerCard = enjoyerPage.locator('a', { hasText: workerDisplayName }).first();
-        await expect(workerCard).toBeVisible();
-        await workerCard.click();
+        await expect(enjoyerPage).toHaveURL(/\/scan\?.*lat=/);
+        const fuzzyMap = enjoyerPage.locator('[aria-label="Fuzzy Scan overview map"]');
+        await expect(fuzzyMap).toBeVisible();
+
+        const workerMarker = fuzzyMap.getByRole('button', { name: new RegExp(workerDisplayName) });
+        await expect(workerMarker).toBeVisible();
+        await workerMarker.click();
+
+        const previewCard = enjoyerPage.getByRole('region', { name: `${workerDisplayName} preview` });
+        await expect(previewCard).toBeVisible();
+        await previewCard.getByRole('link', { name: 'View Profile' }).click();
         await expect(enjoyerPage).toHaveURL(/\/workers\/\d+/);
-        await enjoyerPage.getByRole('button', { name: 'Send a Poke' }).click();
+        await enjoyerPage
+            .getByRole('region', { name: 'Profile overview' })
+            .getByRole('button', { name: /^Poke/ })
+            .click();
+        await enjoyerPage
+            .getByRole('dialog', { name: `Poke ${workerDisplayName}` })
+            .getByRole('button', { name: 'Send a Poke' })
+            .click();
         await expect(enjoyerPage).toHaveURL(/\/pokes$/);
         await expect(enjoyerPage.locator('li', { hasText: workerDisplayName }).getByText('Pending')).toBeVisible();
 
@@ -103,7 +109,7 @@ test('safety Block interrupts active En Route Link-Up live, stops location shari
 
         // Blocker is redirected away with confirmation flash, and revisiting the Conversation shows Blocked.
         await expect(enjoyerPage).toHaveURL(/\/scan/);
-        await expect(enjoyerPage.getByRole('status')).toContainText(/User blocked/i);
+        await expect(enjoyerPage.getByRole('status').filter({ hasText: /User blocked/i })).toBeVisible();
 
         // 5. WITHOUT page reload on Context A (Sex Worker), navigation map/pin vanish and Conversation becomes Blocked!
         await expect(navMap).toHaveCount(0);
@@ -120,9 +126,21 @@ test('safety Block interrupts active En Route Link-Up live, stops location shari
         await goOnlineFromWorkerDashboard(workerPage);
 
         await enjoyerPage.goto('/scan');
-        await enjoyerPage.getByRole('button', { name: 'Scan Local Area' }).click();
         await expect(enjoyerPage).toHaveURL(/\/scan\?.*lat=/);
+
+        const refreshScanResponse = enjoyerPage.waitForResponse(
+            (response) => response.url().includes('/scan?') && response.status() === 200,
+        );
+        await enjoyerPage.getByRole('button', { name: 'Refresh Scan' }).click();
+        await refreshScanResponse;
+
+        await expect(
+            enjoyerPage
+                .locator('[aria-label="Fuzzy Scan overview map"]')
+                .getByRole('button', { name: new RegExp(workerDisplayName) }),
+        ).toHaveCount(0);
         await expect(enjoyerPage.locator('a', { hasText: workerDisplayName })).toHaveCount(0);
+        expect(await enjoyerPage.locator('body').innerText()).not.toContain(workerDisplayName);
     } finally {
         await workerContext.close();
         await enjoyerContext.close();

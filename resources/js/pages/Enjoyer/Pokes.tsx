@@ -1,9 +1,10 @@
 import { Link, router, usePage } from '@inertiajs/react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { ServiceBundleDisplay } from '@/components/ServiceBundleDisplay';
-import { AppShell } from '@/layouts/AppShell';
-import { getEcho } from '@/lib/echo';
+import { setLiveFlash } from '@/layouts/AppShell';
+import { getEcho, isEchoConnected } from '@/lib/echo';
+import { readLastScanUrl } from '@/lib/scanState';
 import type { PokeStatus, PokeUpdatedPayload, SentPokeItem, SharedProps } from '@/types/mpoko';
 
 interface Props {
@@ -43,14 +44,23 @@ function formatTime(iso: string): string {
 }
 
 export default function EnjoyerPokes({ pokes: initialPokes }: Props) {
-    const { props } = usePage<SharedProps>();
+    const { props } = usePage<SharedProps & { errors?: Record<string, string> }>();
+    const pokeError = props.errors?.poke;
     const userId = props.auth.user?.id ?? null;
     const [pokes, setPokes] = useState<SentPokeItem[]>(initialPokes);
     const [withdrawingId, setWithdrawingId] = useState<number | null>(null);
+    const pokesRef = useRef<SentPokeItem[]>(initialPokes);
 
     useEffect(() => {
+        pokesRef.current = initialPokes;
         setPokes(initialPokes);
     }, [initialPokes]);
+
+    useEffect(() => {
+        pokesRef.current = pokes;
+    }, [pokes]);
+
+    const hasPendingPokes = pokes.some((poke) => poke.status === 'pending');
 
     useEffect(() => {
         if (!userId) {
@@ -65,6 +75,19 @@ export default function EnjoyerPokes({ pokes: initialPokes }: Props) {
         const channelName = `users.${userId}`;
         const channel = echo.private(channelName);
         channel.listen('PokeUpdated', (payload: PokeUpdatedPayload) => {
+            router.flushAll();
+            const matched = pokesRef.current.find((poke) => poke.id === payload.id);
+
+            if (payload.status === 'accepted') {
+                setLiveFlash({
+                    status: matched
+                        ? `${matched.worker_display_name} accepted your Poke! Open the Conversation to start chatting.`
+                        : 'Your Poke was accepted! Open the Conversation to start chatting.',
+                });
+            } else {
+                setLiveFlash({ status: null });
+            }
+
             setPokes((current) =>
                 current.map((poke) =>
                     poke.id === payload.id
@@ -85,6 +108,95 @@ export default function EnjoyerPokes({ pokes: initialPokes }: Props) {
         };
     }, [userId]);
 
+    useEffect(() => {
+        if (!userId || typeof window === 'undefined') {
+            return;
+        }
+
+        let reloading = false;
+        const reloadPokes = () => {
+            if (reloading || document.visibilityState !== 'visible') {
+                return;
+            }
+            reloading = true;
+            router.reload({
+                only: ['pokes', 'flash'],
+                onFinish: () => {
+                    reloading = false;
+                },
+            });
+        };
+
+        const handleVisibilityChange = () => {
+            if (document.visibilityState === 'visible') {
+                reloadPokes();
+            }
+        };
+
+        window.addEventListener('focus', reloadPokes);
+        document.addEventListener('visibilitychange', handleVisibilityChange);
+
+        const interval = hasPendingPokes
+            ? window.setInterval(() => {
+                  if (!isEchoConnected()) {
+                      reloadPokes();
+                  }
+              }, 3000)
+            : null;
+
+        return () => {
+            window.removeEventListener('focus', reloadPokes);
+            document.removeEventListener('visibilitychange', handleVisibilityChange);
+            if (interval !== null) {
+                window.clearInterval(interval);
+            }
+        };
+    }, [userId, hasPendingPokes]);
+
+    useEffect(() => {
+        if (typeof window === 'undefined') {
+            return;
+        }
+
+        const expiryTimes = pokes
+            .filter((poke) => poke.status === 'pending')
+            .map((poke) => Date.parse(poke.expires_at))
+            .filter((ms) => !Number.isNaN(ms));
+        if (expiryTimes.length === 0) {
+            return;
+        }
+
+        const earliestMs = Math.min(...expiryTimes);
+        const delayMs = Math.min(Math.max(0, earliestMs - Date.now()), 2_147_483_647);
+
+        const timer = window.setTimeout(() => {
+            const nowMs = Date.now();
+            router.flushAll();
+            setLiveFlash({ status: null });
+            setPokes((current) =>
+                current.map((poke) => {
+                    if (poke.status !== 'pending') {
+                        return poke;
+                    }
+                    const exp = Date.parse(poke.expires_at);
+                    if (Number.isNaN(exp) || exp > nowMs) {
+                        return poke;
+                    }
+
+                    return {
+                        ...poke,
+                        status: 'expired',
+                        responded_at: poke.responded_at ?? poke.expires_at,
+                    };
+                }),
+            );
+        }, delayMs);
+
+        return () => {
+            window.clearTimeout(timer);
+        };
+    }, [pokes]);
+
     const handleWithdraw = (pokeId: number) => {
         setWithdrawingId(pokeId);
         router.delete(`/pokes/${pokeId}`, {
@@ -93,8 +205,10 @@ export default function EnjoyerPokes({ pokes: initialPokes }: Props) {
         });
     };
 
+    const scanHref = readLastScanUrl(userId) ?? '/scan';
+
     return (
-        <AppShell title="Sent Pokes">
+        <>
             <section className="rounded-2xl border border-zinc-800/80 bg-zinc-900/60 p-4">
                 <div className="flex items-center justify-between gap-2">
                     <div>
@@ -104,13 +218,24 @@ export default function EnjoyerPokes({ pokes: initialPokes }: Props) {
                         </p>
                     </div>
                     <Link
-                        href="/scan"
+                        href={scanHref}
+                        prefetch={['hover', 'click']}
+                        cacheFor={['10s', '30s']}
                         className="shrink-0 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-zinc-700 hover:text-white"
                     >
-                        New Scan
+                        Back to Scan
                     </Link>
                 </div>
             </section>
+
+            {pokeError && (
+                <div
+                    role="alert"
+                    className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs leading-5 text-rose-200"
+                >
+                    {pokeError}
+                </div>
+            )}
 
             {pokes.length === 0 ? (
                 <section className="rounded-2xl border border-zinc-800/80 bg-zinc-900/60 p-6 text-center">
@@ -119,7 +244,9 @@ export default function EnjoyerPokes({ pokes: initialPokes }: Props) {
                         Run a Scan to discover Online Sex Workers nearby and send a Poke to open a Conversation.
                     </p>
                     <Link
-                        href="/scan"
+                        href={scanHref}
+                        prefetch={['hover', 'click']}
+                        cacheFor={['10s', '30s']}
                         className="mt-4 inline-flex items-center justify-center rounded-xl bg-rose-500 px-4 py-2 text-xs font-semibold text-white transition hover:bg-rose-400"
                     >
                         Start a Scan
@@ -139,6 +266,8 @@ export default function EnjoyerPokes({ pokes: initialPokes }: Props) {
                                     <div className="min-w-0">
                                         <Link
                                             href={`/workers/${poke.worker_id}`}
+                                            prefetch={['hover', 'click']}
+                                            cacheFor={['10s', '30s']}
                                             className="truncate text-sm font-semibold text-white hover:text-rose-300"
                                         >
                                             {poke.worker_display_name}
@@ -188,6 +317,8 @@ export default function EnjoyerPokes({ pokes: initialPokes }: Props) {
                                     <div className="border-t border-zinc-800/80 pt-3">
                                         <Link
                                             href={`/conversations/${poke.conversation_id}`}
+                                            prefetch={['hover', 'click']}
+                                            cacheFor={['10s', '30s']}
                                             className="inline-flex w-full items-center justify-center rounded-xl bg-rose-500 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-rose-400"
                                         >
                                             Open Conversation
@@ -199,6 +330,6 @@ export default function EnjoyerPokes({ pokes: initialPokes }: Props) {
                     })}
                 </ul>
             )}
-        </AppShell>
+        </>
     );
 }

@@ -1,8 +1,9 @@
 package verification
 
 import (
-	"cmp"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -13,10 +14,15 @@ import (
 	"go.laravel.com/date"
 )
 
-const (
-	DefaultFakeWebhookSecret = "fake-webhook-secret"
-	FakeSignatureHeader      = "X-Verification-Signature"
-)
+const FakeSignatureHeader = "X-Verification-Signature"
+
+func generateEphemeralSecret() string {
+	var buf [32]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		panic(fmt.Sprintf("verification: generate ephemeral fake webhook secret: %v", err))
+	}
+	return hex.EncodeToString(buf[:])
+}
 
 type FakeWebhookPayload struct {
 	ProviderRef string         `json:"provider_ref"`
@@ -32,8 +38,13 @@ type FakeProvider struct {
 }
 
 func NewFakeProvider(secret string) *FakeProvider {
+	trimmed := strings.TrimSpace(secret)
+	if trimmed == "" {
+		trimmed = generateEphemeralSecret()
+	}
+
 	return &FakeProvider{
-		secret: cmp.Or(strings.TrimSpace(secret), DefaultFakeWebhookSecret),
+		secret: trimmed,
 	}
 }
 

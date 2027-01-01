@@ -18,10 +18,43 @@ import (
 )
 
 const (
-	PokeExpiryDuration  = 30 * time.Minute
-	PokeDeclineCooldown = 24 * time.Hour
-	MaxPokeNoteRunes    = 200
+	PokeExpiryDuration        = 30 * time.Minute
+	PokeDeclineCooldown       = 24 * time.Hour
+	MaxPokeNoteRunes          = 200
+	DashboardRecentPokesLimit = 5
 )
+
+type IncomingPokeItem struct {
+	ID                        int64                        `json:"id"`
+	EnjoyerID                 int64                        `json:"enjoyer_id"`
+	DisplayName               string                       `json:"display_name"`
+	Age                       int                          `json:"age"`
+	RatingAverage             *float64                     `json:"rating_average"`
+	RatingCount               int                          `json:"rating_count"`
+	CompletedLinkUpsCount     int                          `json:"completed_link_ups_count"`
+	EnRouteCancellationsCount int                          `json:"en_route_cancellations_count"`
+	ServiceBundle             *models.ServiceBundleSummary `json:"service_bundle"`
+	Note                      string                       `json:"note"`
+	Status                    models.PokeStatus            `json:"status"`
+	ExpiresAt                 time.Time                    `json:"expires_at"`
+	RespondedAt               *time.Time                   `json:"responded_at"`
+	CreatedAt                 time.Time                    `json:"created_at"`
+	ConversationID            *int64                       `json:"conversation_id"`
+}
+
+type incomingPokeRow struct {
+	ID              int64             `db:"id"`
+	EnjoyerID       int64             `db:"enjoyer_id"`
+	DisplayName     string            `db:"display_name"`
+	DateOfBirth     *time.Time        `db:"date_of_birth"`
+	ServiceBundleID *int64            `db:"service_bundle_id"`
+	Note            string            `db:"note"`
+	Status          models.PokeStatus `db:"status"`
+	ExpiresAt       time.Time         `db:"expires_at"`
+	RespondedAt     *time.Time        `db:"responded_at"`
+	CreatedAt       time.Time         `db:"created_at"`
+	ConversationID  *int64            `db:"conversation_id"`
+}
 
 var (
 	ErrPokeNoteTooLong         = errors.New("pokes: note exceeds 200 characters")
@@ -580,18 +613,207 @@ func DeclinePoke(ctx context.Context, worker *models.User, pokeID int64) (models
 
 func ExpirePendingPokes(ctx context.Context) (int64, error) {
 	now := date.Now(ctx).UTC()
+	var expiredEvents []events.PokeUpdated
+	var affected int64
 
-	affected, err := db.Table("pokes").
-		WhereEq("status", models.PokePending).
-		WhereLe("expires_at", now).
-		Update(ctx, db.Values{
-			"status":       models.PokeExpired,
-			"responded_at": now,
-			"updated_at":   now,
-		})
+	err := db.Transaction(ctx, func(ctx context.Context) error {
+		overdue, err := model.Query[models.Poke]().
+			WhereEq("status", models.PokePending).
+			WhereLe("expires_at", now).
+			Get(ctx)
+		if err != nil {
+			return fmt.Errorf("load overdue pending pokes: %w", err)
+		}
+		if len(overdue) == 0 {
+			return nil
+		}
+
+		ids := make([]int64, 0, len(overdue))
+		for _, p := range overdue {
+			ids = append(ids, p.ID)
+		}
+
+		affected, err = db.Table("pokes").
+			WhereEq("status", models.PokePending).
+			WhereIn("id", ids).
+			Update(ctx, db.Values{
+				"status":       models.PokeExpired,
+				"responded_at": now,
+				"updated_at":   now,
+			})
+		if err != nil {
+			return fmt.Errorf("expire pending pokes: %w", err)
+		}
+
+		expiredAt := now
+		expiredEvents = make([]events.PokeUpdated, 0, len(overdue))
+		for _, p := range overdue {
+			expiredEvents = append(expiredEvents, events.PokeUpdated{
+				ID:          p.ID,
+				WorkerID:    p.WorkerID,
+				EnjoyerID:   p.EnjoyerID,
+				Status:      models.PokeExpired,
+				RespondedAt: &expiredAt,
+			})
+		}
+
+		return nil
+	})
 	if err != nil {
-		return 0, fmt.Errorf("expire pending pokes: %w", err)
+		return 0, err
+	}
+
+	for _, evt := range expiredEvents {
+		if err := event.Dispatch(ctx, evt); err != nil {
+			return affected, fmt.Errorf("dispatch expired poke event: %w", err)
+		}
 	}
 
 	return affected, nil
+}
+
+func ListIncomingPokes(ctx context.Context, workerID int64) ([]IncomingPokeItem, error) {
+	now := date.Now(ctx).UTC()
+
+	rows, err := selectIncomingPokeColumns(baseIncomingPokesQuery(workerID)).
+		OrderByDesc("p.created_at").
+		OrderByDesc("p.id").
+		Get[incomingPokeRow](ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list incoming pokes: %w", err)
+	}
+
+	return hydrateIncomingPokes(ctx, rows, now)
+}
+
+func ListUnattendedIncomingPokes(ctx context.Context, workerID int64, limit int) ([]IncomingPokeItem, int, error) {
+	if limit <= 0 {
+		limit = DashboardRecentPokesLimit
+	}
+
+	now := date.Now(ctx).UTC()
+	pending := baseIncomingPokesQuery(workerID).
+		WhereEq("p.status", models.PokePending).
+		WhereGt("p.expires_at", now)
+
+	totalCount, err := pending.Count(ctx)
+	if err != nil {
+		return nil, 0, fmt.Errorf("count unattended incoming pokes: %w", err)
+	}
+	if totalCount == 0 {
+		return []IncomingPokeItem{}, 0, nil
+	}
+
+	rows, err := selectIncomingPokeColumns(pending).
+		OrderByDesc("p.created_at").
+		OrderByDesc("p.id").
+		Limit(limit).
+		Get[incomingPokeRow](ctx)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list unattended incoming pokes: %w", err)
+	}
+
+	items, err := hydrateIncomingPokes(ctx, rows, now)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	return items, totalCount, nil
+}
+
+func baseIncomingPokesQuery(workerID int64) *db.Query {
+	return db.Table("pokes as p").
+		Join("users as e", "e.id", "=", "p.enjoyer_id").
+		LeftJoin("conversations as c", "c.poke_id", "=", "p.id").
+		WhereEq("p.worker_id", workerID).
+		WhereNotExists(
+			db.Table("blocks as b").
+				WhereGroup(func(q *db.Query) *db.Query {
+					return q.WhereEq("b.blocker_id", workerID).WhereColumn("b.blocked_id", "=", "p.enjoyer_id")
+				}).
+				OrWhereGroup(func(q *db.Query) *db.Query {
+					return q.WhereColumn("b.blocker_id", "=", "p.enjoyer_id").WhereEq("b.blocked_id", workerID)
+				}),
+		)
+}
+
+func selectIncomingPokeColumns(q *db.Query) *db.Query {
+	return q.Select(
+		"p.id as id",
+		"p.enjoyer_id as enjoyer_id",
+		"e.display_name as display_name",
+		"e.date_of_birth as date_of_birth",
+		"p.service_bundle_id as service_bundle_id",
+		"p.note as note",
+		"p.status as status",
+		"p.expires_at as expires_at",
+		"p.responded_at as responded_at",
+		"p.created_at as created_at",
+		"c.id as conversation_id",
+	)
+}
+
+func hydrateIncomingPokes(ctx context.Context, rows []incomingPokeRow, now time.Time) ([]IncomingPokeItem, error) {
+	if len(rows) == 0 {
+		return []IncomingPokeItem{}, nil
+	}
+
+	enjoyerIDs := make([]int64, 0, len(rows))
+	bundleIDs := make([]int64, 0, len(rows))
+	for _, row := range rows {
+		enjoyerIDs = append(enjoyerIDs, row.EnjoyerID)
+		if row.ServiceBundleID != nil {
+			bundleIDs = append(bundleIDs, *row.ServiceBundleID)
+		}
+	}
+
+	statsMap, err := EnjoyerLinkUpStatsFor(ctx, enjoyerIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	ratingsMap, err := RatingAggregatesForUsers(ctx, enjoyerIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	bundlesMap, err := LoadServiceBundlesByID(ctx, bundleIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	items := make([]IncomingPokeItem, 0, len(rows))
+	for _, row := range rows {
+		status := row.Status
+		if status == models.PokePending && !row.ExpiresAt.After(now) {
+			status = models.PokeExpired
+		}
+
+		age := 0
+		if row.DateOfBirth != nil {
+			age = models.AgeAt(*row.DateOfBirth, now)
+		}
+
+		stats := statsMap[row.EnjoyerID]
+		ratingAgg := ratingsMap[row.EnjoyerID]
+		items = append(items, IncomingPokeItem{
+			ID:                        row.ID,
+			EnjoyerID:                 row.EnjoyerID,
+			DisplayName:               row.DisplayName,
+			Age:                       age,
+			RatingAverage:             ratingAgg.Average,
+			RatingCount:               ratingAgg.Count,
+			CompletedLinkUpsCount:     stats.CompletedLinkUpsCount,
+			EnRouteCancellationsCount: stats.EnRouteCancellationsCount,
+			ServiceBundle:             OptionalServiceBundle(bundlesMap, row.ServiceBundleID),
+			Note:                      row.Note,
+			Status:                    status,
+			ExpiresAt:                 row.ExpiresAt,
+			RespondedAt:               row.RespondedAt,
+			CreatedAt:                 row.CreatedAt,
+			ConversationID:            row.ConversationID,
+		})
+	}
+
+	return items, nil
 }
