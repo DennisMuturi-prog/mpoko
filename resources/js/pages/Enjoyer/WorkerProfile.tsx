@@ -2,6 +2,7 @@ import { Link, useForm } from '@inertiajs/react';
 import { type FormEvent, useEffect, useState } from 'react';
 
 import { SafetyActions } from '@/components/SafetyActions';
+import { ServiceBundlePicker } from '@/components/ServiceBundlePicker';
 import { AppShell } from '@/layouts/AppShell';
 import { formatKes } from '@/lib/format';
 import type { DiscoveredWorkerProfile, PokeEligibility, WorkerAvailability } from '@/types/mpoko';
@@ -225,66 +226,17 @@ export default function WorkerProfile({ worker, pokeEligibility, backToScanUrl }
                             </div>
                         </div>
 
-                        <ul className="mt-3 space-y-2.5">
-                            {worker.services.map((service) => {
-                                const isSelected = selectedServiceIds.includes(service.service_id);
-
-                                return (
-                                    <li key={service.service_id}>
-                                        <button
-                                            type="button"
-                                            aria-pressed={isSelected}
-                                            onClick={() => toggleService(service.service_id)}
-                                            className={`w-full rounded-xl border p-3 text-left transition ${
-                                                isSelected
-                                                    ? 'border-rose-500/60 bg-rose-500/10 ring-1 ring-rose-500/30'
-                                                    : 'border-zinc-800 bg-zinc-950/80 hover:border-zinc-700 hover:bg-zinc-950'
-                                            }`}
-                                        >
-                                            <div className="flex items-center justify-between gap-3">
-                                                <div className="flex min-w-0 items-center gap-2.5">
-                                                    <span
-                                                        aria-hidden="true"
-                                                        className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition ${
-                                                            isSelected
-                                                                ? 'border-rose-400 bg-rose-500 text-white'
-                                                                : 'border-zinc-700 bg-zinc-900'
-                                                        }`}
-                                                    >
-                                                        {isSelected && (
-                                                            <svg
-                                                                viewBox="0 0 12 12"
-                                                                fill="none"
-                                                                className="h-3 w-3"
-                                                                stroke="currentColor"
-                                                                strokeWidth={2}
-                                                            >
-                                                                <path
-                                                                    strokeLinecap="round"
-                                                                    strokeLinejoin="round"
-                                                                    d="M2.5 6.25L5 8.75L9.5 3.5"
-                                                                />
-                                                            </svg>
-                                                        )}
-                                                    </span>
-                                                    <span className="truncate text-sm font-medium text-white">
-                                                        {service.name}
-                                                    </span>
-                                                </div>
-                                                <span className="shrink-0 text-sm font-semibold text-rose-300">
-                                                    {formatKes(service.rate_kes)}
-                                                </span>
-                                            </div>
-                                            {service.note.trim() !== '' && (
-                                                <p className="mt-1.5 pl-6.5 text-xs leading-5 text-zinc-400">
-                                                    {service.note}
-                                                </p>
-                                            )}
-                                        </button>
-                                    </li>
-                                );
-                            })}
-                        </ul>
+                        <ServiceBundlePicker
+                            options={worker.services.map((service) => ({
+                                id: service.service_id,
+                                name: service.name,
+                                rateKes: service.rate_kes,
+                                note: service.note,
+                            }))}
+                            selectedIds={selectedServiceIds}
+                            onToggle={toggleService}
+                            className="mt-3"
+                        />
                     </>
                 )}
             </section>

@@ -1,7 +1,6 @@
 package pokes
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"time"
@@ -15,6 +14,7 @@ import (
 
 	"app/actions"
 	"app/models"
+	"app/rules"
 )
 
 type StorePoke struct {
@@ -24,20 +24,7 @@ type StorePoke struct {
 
 func (f *StorePoke) Rules() validation.Rules {
 	return validation.For(f,
-		rule.Field(&f.ServiceIDs, rule.Func(func(_ context.Context, field validation.Field) error {
-			seen := make(map[int64]struct{}, len(f.ServiceIDs))
-			for _, id := range f.ServiceIDs {
-				if id <= 0 {
-					return field.Fail("Please choose active Services offered by this Sex Worker.")
-				}
-				if _, dup := seen[id]; dup {
-					return field.Fail("Each Service can only be selected once.")
-				}
-				seen[id] = struct{}{}
-			}
-
-			return nil
-		})).Label("services"),
+		rule.Field(&f.ServiceIDs, rules.UniqueServiceIDs{}).Label("services"),
 		rule.Field(&f.Note, rule.Max(actions.MaxPokeNoteRunes)).Label("note"),
 	)
 }
@@ -127,20 +114,12 @@ func Index(r *web.Request) *web.Response {
 			status = models.PokeExpired
 		}
 
-		var bundle *models.ServiceBundleSummary
-		if row.ServiceBundleID != nil {
-			if loaded, ok := bundlesMap[*row.ServiceBundleID]; ok {
-				copyBundle := loaded
-				bundle = &copyBundle
-			}
-		}
-
 		items = append(items, SentPokeItem{
 			ID:                 row.ID,
 			WorkerID:           row.WorkerID,
 			WorkerDisplayName:  row.WorkerDisplayName,
 			WorkerAvailability: row.WorkerAvailability,
-			ServiceBundle:      bundle,
+			ServiceBundle:      actions.OptionalServiceBundle(bundlesMap, row.ServiceBundleID),
 			Note:               row.Note,
 			Status:             status,
 			ExpiresAt:          row.ExpiresAt,
@@ -179,7 +158,7 @@ func Store(r *web.Request) *web.Response {
 			return web.Invalid("poke", "This Sex Worker is not currently Online and cannot receive new Pokes.")
 		case errors.Is(err, actions.ErrDuplicateBundleService):
 			return web.Invalid("service_ids", "Each Service can only be selected once.")
-		case errors.Is(err, actions.ErrInvalidBundleService), errors.Is(err, actions.ErrInvalidWorkerService):
+		case errors.Is(err, actions.ErrInvalidBundleService):
 			return web.Invalid("service_ids", "Please choose active Services offered by this Sex Worker.")
 		case errors.Is(err, actions.ErrDuplicatePendingPoke):
 			return web.Invalid("poke", "You already have a pending Poke with this Sex Worker.")

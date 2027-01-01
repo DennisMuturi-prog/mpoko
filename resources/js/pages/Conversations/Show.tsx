@@ -1,9 +1,10 @@
 import { Link, router, useForm, usePage } from '@inertiajs/react';
-import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { LinkUpNavigationMap } from '@/components/LinkUpNavigationMap';
 import { SafetyActions } from '@/components/SafetyActions';
 import { ServiceBundleDisplay } from '@/components/ServiceBundleDisplay';
+import { ServiceBundlePicker } from '@/components/ServiceBundlePicker';
 import { AppShell } from '@/layouts/AppShell';
 import { getEcho, readXsrfToken } from '@/lib/echo';
 import { formatKes } from '@/lib/format';
@@ -169,15 +170,67 @@ function resolveProposalDraft(
     };
 }
 
+function selectActiveOrLatestLinkUp(items: LinkUpItem[]): {
+    activeOrLatest: LinkUpItem | null;
+    hasActive: boolean;
+} {
+    const active = items.find((entry) => isActiveStatus(entry.status)) ?? null;
+    if (active) {
+        return { activeOrLatest: active, hasActive: true };
+    }
+
+    const proposed = items.find((entry) => entry.status === 'proposed') ?? null;
+    if (proposed) {
+        return { activeOrLatest: proposed, hasActive: false };
+    }
+
+    return { activeOrLatest: items[0] ?? null, hasActive: false };
+}
+
+function mergeLinkUpUpdate(
+    currentLinkUps: LinkUpItem[],
+    payload: LinkUpUpdatedPayload,
+    isBlocked: boolean,
+): {
+    linkUps: LinkUpItem[];
+    activeOrLatest: LinkUpItem | null;
+    hasActive: boolean;
+    updatedItem: LinkUpItem;
+} {
+    const { worker_availability: _workerAvailability, conversation_grace_closes_at: _nextGrace, ...item } = payload;
+
+    const existing = currentLinkUps.find((entry) => entry.id === item.id);
+    const preservedMyRating = existing ? existing.my_rating : null;
+    const myRating = item.status === 'completed' ? preservedMyRating : null;
+    const updatedItem: LinkUpItem = {
+        ...item,
+        my_rating: myRating,
+        can_rate: !isBlocked && item.status === 'completed' && myRating === null,
+    };
+
+    const nextLinkUps = existing
+        ? currentLinkUps.map((entry) => (entry.id === item.id ? updatedItem : entry))
+        : [...currentLinkUps, updatedItem];
+
+    nextLinkUps.sort((a, b) => b.id - a.id);
+
+    const { activeOrLatest, hasActive } = selectActiveOrLatestLinkUp(nextLinkUps);
+
+    return {
+        linkUps: nextLinkUps,
+        activeOrLatest,
+        hasActive,
+        updatedItem,
+    };
+}
+
 export default function ConversationsShow({
     conversation: initialConversation,
     messages: initialMessages,
-    activeOrLatestLinkUp: initialLinkUp,
     unratedCompletedLinkUp: initialUnratedCompletedLinkUp,
     activeLinkUpLocation: initialActiveLinkUpLocation,
     linkUps: initialLinkUps,
     services,
-    hasActiveLinkUp: initialHasActiveLinkUp,
     graceClosesAt: initialGraceClosesAt,
 }: Props) {
     const page = usePage<SharedProps & { errors?: Record<string, string> }>();
@@ -186,13 +239,11 @@ export default function ConversationsShow({
 
     const [conversation, setConversation] = useState<ConversationDetail>(initialConversation);
     const [messages, setMessages] = useState<MessageItem[]>(initialMessages);
-    const [linkUp, setLinkUp] = useState<LinkUpItem | null>(initialLinkUp);
     const [linkUps, setLinkUps] = useState<LinkUpItem[]>(initialLinkUps);
     const [unratedCompleted, setUnratedCompleted] = useState<LinkUpItem | null>(initialUnratedCompletedLinkUp ?? null);
     const [activeLocation, setActiveLocation] = useState<LinkUpLocationSnapshot | null>(
         initialActiveLinkUpLocation ?? null,
     );
-    const [hasActiveLinkUp, setHasActiveLinkUp] = useState<boolean>(initialHasActiveLinkUp);
     const [graceClosesAt, setGraceClosesAt] = useState<string | null>(
         initialGraceClosesAt ?? initialConversation.grace_closes_at,
     );
@@ -210,6 +261,20 @@ export default function ConversationsShow({
     const bottomRef = useRef<HTMLDivElement | null>(null);
     const watchIdRef = useRef<number | null>(null);
     const lastSentMsRef = useRef<number>(0);
+    const linkUpsRef = useRef<LinkUpItem[]>(initialLinkUps);
+    const conversationStatusRef = useRef<ConversationStatus>(initialConversation.status);
+
+    const { activeOrLatest: linkUp, hasActive: hasActiveLinkUp } = useMemo(
+        () => selectActiveOrLatestLinkUp(linkUps),
+        [linkUps],
+    );
+
+    const updateLinkUps = useCallback((updater: (current: LinkUpItem[]) => LinkUpItem[]) => {
+        const next = updater(linkUpsRef.current);
+        linkUpsRef.current = next;
+        setLinkUps(next);
+        return next;
+    }, []);
 
     const isCurrentUserWorker = currentUser?.id === conversation.worker_id;
 
@@ -221,8 +286,11 @@ export default function ConversationsShow({
         setIsWatchingLive(false);
     }, []);
 
-    const initialDraft = resolveProposalDraft(services, initialConversation.poke.service_bundle, initialLinkUp);
-    const [selectedServiceIds, setSelectedServiceIds] = useState<number[]>(initialDraft.serviceIds);
+    const proposalDraft = useMemo(
+        () => resolveProposalDraft(services, conversation.poke.service_bundle, linkUp),
+        [services, conversation.poke.service_bundle, linkUp],
+    );
+    const [selectedServiceIds, setSelectedServiceIds] = useState<number[]>(() => proposalDraft.serviceIds);
     const [rateManuallyEdited, setRateManuallyEdited] = useState(false);
 
     const messageForm = useForm<{ body: string }>({ body: '' });
@@ -231,10 +299,11 @@ export default function ConversationsShow({
         agreed_rate_kes: string;
         meeting_note: string;
     }>({
-        service_ids: initialDraft.serviceIds,
-        agreed_rate_kes: initialDraft.listedTotal > 0 ? String(initialDraft.listedTotal) : '',
+        service_ids: proposalDraft.serviceIds,
+        agreed_rate_kes: proposalDraft.listedTotal > 0 ? String(proposalDraft.listedTotal) : '',
         meeting_note: '',
     });
+    const setProposeData = proposeForm.setData;
     const proposeFormErrors = proposeForm.errors as Partial<
         Record<'service_ids' | 'agreed_rate_kes' | 'meeting_note', string>
     >;
@@ -245,25 +314,52 @@ export default function ConversationsShow({
     const ratingFormErrors = ratingForm.errors as Partial<Record<'score' | 'comment' | 'rating', string>>;
 
     useEffect(() => {
+        conversationStatusRef.current = initialConversation.status;
         setConversation(initialConversation);
     }, [initialConversation]);
+
+    useEffect(() => {
+        conversationStatusRef.current = conversation.status;
+    }, [conversation.status]);
 
     useEffect(() => {
         setMessages(initialMessages);
     }, [initialMessages]);
 
     useEffect(() => {
-        setLinkUp(initialLinkUp);
-    }, [initialLinkUp]);
-
-    useEffect(() => {
+        linkUpsRef.current = initialLinkUps;
         setLinkUps(initialLinkUps);
     }, [initialLinkUps]);
 
     useEffect(() => {
-        const activeIds = new Set(services.map((svc) => svc.id));
-        setSelectedServiceIds((current) => current.filter((id) => activeIds.has(id)));
-    }, [services]);
+        const survivingServices = services.filter((svc) => selectedServiceIds.includes(svc.id));
+        const survivingIds = survivingServices.map((svc) => svc.id);
+        const nextListedTotal = survivingServices.reduce((sum, svc) => sum + svc.listed_rate_kes, 0);
+        const nextAgreedRate = nextListedTotal > 0 ? String(nextListedTotal) : '';
+
+        if (
+            selectedServiceIds.length !== survivingIds.length ||
+            selectedServiceIds.some((id, index) => id !== survivingIds[index])
+        ) {
+            setSelectedServiceIds(survivingIds);
+        }
+
+        setProposeData((prev) => {
+            const idsUnchanged =
+                prev.service_ids.length === survivingIds.length &&
+                prev.service_ids.every((id, index) => id === survivingIds[index]);
+            const targetRate = rateManuallyEdited ? prev.agreed_rate_kes : nextAgreedRate;
+            if (idsUnchanged && prev.agreed_rate_kes === targetRate) {
+                return prev;
+            }
+
+            return {
+                ...prev,
+                service_ids: survivingIds,
+                agreed_rate_kes: targetRate,
+            };
+        });
+    }, [services, selectedServiceIds, rateManuallyEdited, setProposeData]);
 
     useEffect(() => {
         setUnratedCompleted(initialUnratedCompletedLinkUp ?? null);
@@ -287,10 +383,6 @@ export default function ConversationsShow({
             }
         }
     }, [linkUp, clearLiveWatch]);
-
-    useEffect(() => {
-        setHasActiveLinkUp(initialHasActiveLinkUp);
-    }, [initialHasActiveLinkUp]);
 
     useEffect(() => {
         setGraceClosesAt(initialGraceClosesAt ?? initialConversation.grace_closes_at);
@@ -335,26 +427,22 @@ export default function ConversationsShow({
             setShowProposeForm(false);
 
             if (payload.status === 'blocked') {
+                conversationStatusRef.current = 'blocked';
                 clearLiveWatch();
                 setActiveLocation(null);
                 setLastLocationSentAt(null);
                 setShowManualPinForm(false);
-                setHasActiveLinkUp(false);
                 setGraceClosesAt(null);
                 setUnratedCompleted(null);
-                setLinkUp((current) =>
-                    current
-                        ? {
-                              ...current,
-                              status:
-                                  isActiveStatus(current.status) || current.status === 'proposed'
-                                      ? 'cancelled'
-                                      : current.status,
-                              can_rate: false,
-                              location_sharing_active: false,
-                              location_sharing_started_at: null,
-                          }
-                        : current,
+                updateLinkUps((current) =>
+                    current.map((entry) => ({
+                        ...entry,
+                        status:
+                            isActiveStatus(entry.status) || entry.status === 'proposed' ? 'cancelled' : entry.status,
+                        can_rate: false,
+                        location_sharing_active: false,
+                        location_sharing_started_at: null,
+                    })),
                 );
             }
         });
@@ -364,66 +452,39 @@ export default function ConversationsShow({
                 return;
             }
 
-            const {
-                worker_availability: _workerAvailability,
-                conversation_grace_closes_at: nextGrace,
-                ...item
-            } = payload;
+            const merged = mergeLinkUpUpdate(linkUpsRef.current, payload, conversationStatusRef.current === 'blocked');
+            linkUpsRef.current = merged.linkUps;
+            setLinkUps(merged.linkUps);
 
-            setLinkUp((current) => {
-                const preservedMyRating = current && current.id === item.id ? current.my_rating : null;
-
-                return {
-                    ...item,
-                    my_rating: item.status === 'completed' ? preservedMyRating : null,
-                    can_rate: item.status === 'completed' && preservedMyRating === null,
-                };
-            });
-            setLinkUps((current) => {
-                const existing = current.find((entry) => entry.id === item.id);
-                const preservedMyRating = existing ? existing.my_rating : null;
-                const nextEntry: LinkUpItem = {
-                    ...item,
-                    my_rating: item.status === 'completed' ? preservedMyRating : null,
-                    can_rate: item.status === 'completed' && preservedMyRating === null,
-                };
-
-                if (existing) {
-                    return current.map((entry) => (entry.id === item.id ? nextEntry : entry));
-                }
-
-                return [nextEntry, ...current];
-            });
-            if (item.status === 'completed') {
+            if (merged.updatedItem.status === 'completed') {
                 setUnratedCompleted((current) => {
-                    const preservedMyRating = current && current.id === item.id ? current.my_rating : null;
-                    if (preservedMyRating !== null) {
-                        return null;
+                    if (merged.updatedItem.can_rate) {
+                        return merged.updatedItem;
                     }
 
-                    return {
-                        ...item,
-                        my_rating: null,
-                        can_rate: true,
-                    };
+                    return current && current.id === merged.updatedItem.id ? null : current;
                 });
             }
-            const active = isActiveStatus(item.status);
-            setHasActiveLinkUp(active);
+
+            const nextGrace = payload.conversation_grace_closes_at;
             setGraceClosesAt(nextGrace);
             setConversation((current) => ({
                 ...current,
                 grace_closes_at: nextGrace,
             }));
 
-            if (active) {
+            if (merged.hasActive) {
                 setShowProposeForm(false);
                 setConfirmingClose(false);
             }
 
-            if (!isLocationShareableStatus(item.status) || !item.location_sharing_active) {
+            if (
+                !merged.activeOrLatest ||
+                !isLocationShareableStatus(merged.activeOrLatest.status) ||
+                !merged.activeOrLatest.location_sharing_active
+            ) {
                 setActiveLocation(null);
-                if (!isLocationShareableStatus(item.status)) {
+                if (!merged.activeOrLatest || !isLocationShareableStatus(merged.activeOrLatest.status)) {
                     clearLiveWatch();
                 }
             }
@@ -438,19 +499,26 @@ export default function ConversationsShow({
             clearLiveWatch();
             setLastLocationSentAt(null);
             setShowManualPinForm(false);
-            setLinkUp((current) =>
-                current && current.id === payload.link_up_id
-                    ? {
-                          ...current,
-                          status: payload.reason === 'blocked' ? 'cancelled' : current.status,
-                          location_sharing_active: false,
-                          location_sharing_started_at: null,
-                      }
-                    : current,
+            if (payload.reason === 'blocked') {
+                conversationStatusRef.current = 'blocked';
+            }
+            updateLinkUps((current) =>
+                current.map((entry) =>
+                    entry.id === payload.link_up_id
+                        ? {
+                              ...entry,
+                              status: payload.reason === 'blocked' ? 'cancelled' : entry.status,
+                              can_rate: payload.reason === 'blocked' ? false : entry.can_rate,
+                              location_sharing_active: false,
+                              location_sharing_started_at: null,
+                          }
+                        : payload.reason === 'blocked'
+                          ? { ...entry, can_rate: false }
+                          : entry,
+                ),
             );
 
             if (payload.reason === 'blocked') {
-                setHasActiveLinkUp(false);
                 setGraceClosesAt(null);
                 setUnratedCompleted(null);
                 setConfirmingClose(false);
@@ -470,7 +538,7 @@ export default function ConversationsShow({
             channel.stopListening('LinkUpLocationStopped');
             echo.leave(channelName);
         };
-    }, [conversation.id, clearLiveWatch]);
+    }, [conversation.id, clearLiveWatch, updateLinkUps]);
 
     const activeLinkUpId = linkUp?.id ?? null;
     const activeLinkUpStatus = linkUp?.status;
@@ -555,19 +623,26 @@ export default function ConversationsShow({
             clearLiveWatch();
             setLastLocationSentAt(null);
             setShowManualPinForm(false);
-            setLinkUp((current) =>
-                current && current.id === payload.link_up_id
-                    ? {
-                          ...current,
-                          status: payload.reason === 'blocked' ? 'cancelled' : current.status,
-                          location_sharing_active: false,
-                          location_sharing_started_at: null,
-                      }
-                    : current,
+            if (payload.reason === 'blocked') {
+                conversationStatusRef.current = 'blocked';
+            }
+            updateLinkUps((current) =>
+                current.map((entry) =>
+                    entry.id === payload.link_up_id
+                        ? {
+                              ...entry,
+                              status: payload.reason === 'blocked' ? 'cancelled' : entry.status,
+                              can_rate: payload.reason === 'blocked' ? false : entry.can_rate,
+                              location_sharing_active: false,
+                              location_sharing_started_at: null,
+                          }
+                        : payload.reason === 'blocked'
+                          ? { ...entry, can_rate: false }
+                          : entry,
+                ),
             );
 
             if (payload.reason === 'blocked') {
-                setHasActiveLinkUp(false);
                 setGraceClosesAt(null);
                 setUnratedCompleted(null);
                 setConversation((current) => ({
@@ -591,6 +666,7 @@ export default function ConversationsShow({
         activeLinkUpSharing,
         activeLinkUpStartedAt,
         clearLiveWatch,
+        updateLinkUps,
     ]);
 
     const handleSendMessage = (event: FormEvent) => {
@@ -626,7 +702,6 @@ export default function ConversationsShow({
         );
     };
 
-    const proposalDraft = resolveProposalDraft(services, conversation.poke.service_bundle, linkUp);
     const selectedServices = services.filter((svc) => selectedServiceIds.includes(svc.id));
     const selectedListedTotal = selectedServices.reduce((sum, svc) => sum + svc.listed_rate_kes, 0);
 
@@ -636,12 +711,11 @@ export default function ConversationsShow({
             return;
         }
 
-        const draft = resolveProposalDraft(services, conversation.poke.service_bundle, linkUp);
-        setSelectedServiceIds(draft.serviceIds);
+        setSelectedServiceIds(proposalDraft.serviceIds);
         setRateManuallyEdited(false);
         proposeForm.setData({
-            service_ids: draft.serviceIds,
-            agreed_rate_kes: draft.listedTotal > 0 ? String(draft.listedTotal) : '',
+            service_ids: proposalDraft.serviceIds,
+            agreed_rate_kes: proposalDraft.listedTotal > 0 ? String(proposalDraft.listedTotal) : '',
             meeting_note: '',
         });
         proposeForm.clearErrors();
@@ -776,14 +850,16 @@ export default function ConversationsShow({
                     if (response.status === 409) {
                         clearLiveWatch();
                         setLastLocationSentAt(null);
-                        setLinkUp((current) =>
-                            current && current.id === linkUpId
-                                ? {
-                                      ...current,
-                                      location_sharing_active: false,
-                                      location_sharing_started_at: null,
-                                  }
-                                : current,
+                        updateLinkUps((current) =>
+                            current.map((entry) =>
+                                entry.id === linkUpId
+                                    ? {
+                                          ...entry,
+                                          location_sharing_active: false,
+                                          location_sharing_started_at: null,
+                                      }
+                                    : entry,
+                            ),
                         );
 
                         if (background && errorCode === 'location_sharing_not_active') {
@@ -804,15 +880,17 @@ export default function ConversationsShow({
 
                 setLocationError(null);
                 setLastLocationSentAt(payload.live_updated_at ?? new Date().toISOString());
-                setLinkUp((current) =>
-                    current && current.id === linkUpId
-                        ? {
-                              ...current,
-                              location_sharing_active: payload.location_sharing_active ?? true,
-                              location_sharing_started_at:
-                                  payload.location_sharing_started_at ?? current.location_sharing_started_at,
-                          }
-                        : current,
+                updateLinkUps((current) =>
+                    current.map((entry) =>
+                        entry.id === linkUpId
+                            ? {
+                                  ...entry,
+                                  location_sharing_active: payload.location_sharing_active ?? true,
+                                  location_sharing_started_at:
+                                      payload.location_sharing_started_at ?? entry.location_sharing_started_at,
+                              }
+                            : entry,
+                    ),
                 );
 
                 return true;
@@ -824,7 +902,7 @@ export default function ConversationsShow({
                 return false;
             }
         },
-        [clearLiveWatch],
+        [clearLiveWatch, updateLinkUps],
     );
 
     const handleShareLiveLocation = () => {
@@ -991,14 +1069,16 @@ export default function ConversationsShow({
 
             if (response.ok) {
                 setLastLocationSentAt(null);
-                setLinkUp((current) =>
-                    current && current.id === linkUp.id
-                        ? {
-                              ...current,
-                              location_sharing_active: false,
-                              location_sharing_started_at: null,
-                          }
-                        : current,
+                updateLinkUps((current) =>
+                    current.map((entry) =>
+                        entry.id === linkUp.id
+                            ? {
+                                  ...entry,
+                                  location_sharing_active: false,
+                                  location_sharing_started_at: null,
+                              }
+                            : entry,
+                    ),
                 );
             } else {
                 setLocationError({
@@ -1710,58 +1790,16 @@ export default function ConversationsShow({
                                         </span>
                                     </div>
 
-                                    <div role="group" aria-label="Select Services" className="space-y-2">
-                                        {services.map((svc) => {
-                                            const isSelected = selectedServiceIds.includes(svc.id);
-
-                                            return (
-                                                <button
-                                                    key={svc.id}
-                                                    type="button"
-                                                    aria-pressed={isSelected}
-                                                    onClick={() => handleToggleService(svc.id)}
-                                                    className={`flex w-full items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-left transition ${
-                                                        isSelected
-                                                            ? 'border-rose-500/60 bg-rose-500/10 ring-1 ring-rose-500/30'
-                                                            : 'border-zinc-800 bg-zinc-900/80 hover:border-zinc-700 hover:bg-zinc-900'
-                                                    }`}
-                                                >
-                                                    <div className="flex min-w-0 items-center gap-2.5">
-                                                        <span
-                                                            aria-hidden="true"
-                                                            className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition ${
-                                                                isSelected
-                                                                    ? 'border-rose-400 bg-rose-500 text-white'
-                                                                    : 'border-zinc-700 bg-zinc-950'
-                                                            }`}
-                                                        >
-                                                            {isSelected && (
-                                                                <svg
-                                                                    viewBox="0 0 12 12"
-                                                                    fill="none"
-                                                                    className="h-3 w-3"
-                                                                    stroke="currentColor"
-                                                                    strokeWidth={2}
-                                                                >
-                                                                    <path
-                                                                        strokeLinecap="round"
-                                                                        strokeLinejoin="round"
-                                                                        d="M2.5 6.25L5 8.75L9.5 3.5"
-                                                                    />
-                                                                </svg>
-                                                            )}
-                                                        </span>
-                                                        <span className="truncate text-xs font-medium text-white">
-                                                            {svc.name}
-                                                        </span>
-                                                    </div>
-                                                    <span className="shrink-0 text-xs font-semibold text-rose-300">
-                                                        {formatKes(svc.listed_rate_kes)}
-                                                    </span>
-                                                </button>
-                                            );
-                                        })}
-                                    </div>
+                                    <ServiceBundlePicker
+                                        options={services.map((svc) => ({
+                                            id: svc.id,
+                                            name: svc.name,
+                                            rateKes: svc.listed_rate_kes,
+                                        }))}
+                                        selectedIds={selectedServiceIds}
+                                        onToggle={handleToggleService}
+                                        compact
+                                    />
 
                                     {proposeFormErrors.service_ids && (
                                         <p role="alert" className="text-xs text-rose-300">

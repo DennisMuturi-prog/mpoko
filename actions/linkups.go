@@ -28,7 +28,6 @@ var (
 	ErrLinkUpNotFound              = errors.New("link_ups: link-up not found")
 	ErrLinkUpForbidden             = errors.New("link_ups: not authorized for this link-up")
 	ErrLinkUpInvalidTransition     = errors.New("link_ups: invalid link-up status transition")
-	ErrLinkUpServiceInvalid        = errors.New("link_ups: selected service is not active")
 	ErrLinkUpRateInvalid           = errors.New("link_ups: agreed KES rate must be positive")
 	ErrLinkUpMeetingNoteTooLong    = errors.New("link_ups: arrival note exceeds 500 characters")
 	ErrConversationHasActiveLinkUp = errors.New("link_ups: conversation has an active link-up")
@@ -141,7 +140,7 @@ func ProposeLinkUp(
 			return ErrConversationHasActiveLinkUp
 		}
 
-		bundle, bundleSummary, err := CreateServiceBundleInTx(ctx, conv.WorkerID, serviceIDs)
+		bundle, bundleSummary, err := CreateServiceBundle(ctx, conv.WorkerID, serviceIDs)
 		if err != nil {
 			return err
 		}
@@ -190,24 +189,9 @@ func ProposeLinkUp(
 			return err
 		}
 
-		if len(priorProposed) > 0 {
-			priorBundleIDs := make([]int64, 0, len(priorProposed))
-			for _, prior := range priorProposed {
-				priorBundleIDs = append(priorBundleIDs, prior.ServiceBundleID)
-			}
-			priorBundles, err := LoadServiceBundlesByID(ctx, priorBundleIDs)
-			if err != nil {
-				return err
-			}
-
-			withdrawnEvents = make([]events.LinkUpUpdated, 0, len(priorProposed))
-			for _, prior := range priorProposed {
-				priorBundle, ok := priorBundles[prior.ServiceBundleID]
-				if !ok {
-					return fmt.Errorf("service bundle %d not found for withdrawn link-up %d", prior.ServiceBundleID, prior.ID)
-				}
-				withdrawnEvents = append(withdrawnEvents, buildLinkUpUpdatedEvent(prior, priorBundle, workerAvailability, conv.GraceClosesAt))
-			}
+		withdrawnEvents, err = buildLinkUpUpdatedEvents(ctx, priorProposed, &workerAvailability, conv.GraceClosesAt)
+		if err != nil {
+			return err
 		}
 
 		evt = buildLinkUpUpdatedEvent(created, bundleSummary, workerAvailability, conv.GraceClosesAt)
@@ -967,6 +951,53 @@ func workerAvailabilityFor(ctx context.Context, workerID int64) (models.WorkerAv
 	}
 
 	return profile.Availability, nil
+}
+
+func buildLinkUpUpdatedEvents(
+	ctx context.Context,
+	linkUps []models.LinkUp,
+	workerAvailability *models.WorkerAvailability,
+	graceClosesAt *time.Time,
+) ([]events.LinkUpUpdated, error) {
+	if len(linkUps) == 0 {
+		return nil, nil
+	}
+
+	bundleIDs := make([]int64, 0, len(linkUps))
+	for _, lu := range linkUps {
+		bundleIDs = append(bundleIDs, lu.ServiceBundleID)
+	}
+	bundlesByID, err := LoadServiceBundlesByID(ctx, bundleIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	availByWorker := make(map[int64]models.WorkerAvailability)
+	evts := make([]events.LinkUpUpdated, 0, len(linkUps))
+	for _, lu := range linkUps {
+		serviceBundle, ok := bundlesByID[lu.ServiceBundleID]
+		if !ok {
+			return nil, fmt.Errorf("service bundle %d not found for link-up %d", lu.ServiceBundleID, lu.ID)
+		}
+
+		var availability models.WorkerAvailability
+		if workerAvailability != nil {
+			availability = *workerAvailability
+		} else if cached, ok := availByWorker[lu.WorkerID]; ok {
+			availability = cached
+		} else {
+			loaded, err := workerAvailabilityFor(ctx, lu.WorkerID)
+			if err != nil {
+				return nil, err
+			}
+			availByWorker[lu.WorkerID] = loaded
+			availability = loaded
+		}
+
+		evts = append(evts, buildLinkUpUpdatedEvent(lu, serviceBundle, availability, graceClosesAt))
+	}
+
+	return evts, nil
 }
 
 func buildLinkUpUpdatedEvent(

@@ -117,14 +117,6 @@ func Index(r *web.Request) *web.Response {
 			age = models.AgeAt(*row.DateOfBirth, now)
 		}
 
-		var bundle *models.ServiceBundleSummary
-		if row.ServiceBundleID != nil {
-			if loaded, ok := bundlesMap[*row.ServiceBundleID]; ok {
-				copyBundle := loaded
-				bundle = &copyBundle
-			}
-		}
-
 		stats := statsMap[row.EnjoyerID]
 		ratingAgg := ratingsMap[row.EnjoyerID]
 		items = append(items, IncomingPokeItem{
@@ -136,7 +128,7 @@ func Index(r *web.Request) *web.Response {
 			RatingCount:               ratingAgg.Count,
 			CompletedLinkUpsCount:     stats.CompletedLinkUpsCount,
 			EnRouteCancellationsCount: stats.EnRouteCancellationsCount,
-			ServiceBundle:             bundle,
+			ServiceBundle:             actions.OptionalServiceBundle(bundlesMap, row.ServiceBundleID),
 			Note:                      row.Note,
 			Status:                    status,
 			ExpiresAt:                 row.ExpiresAt,

@@ -33,7 +33,7 @@ func openConversationFixture(
 
 	var bundleID *int64
 	if serviceID != nil {
-		bundle, _, err := actions.CreateServiceBundleInTx(client.Context(), worker.ID, []int64{*serviceID})
+		bundle, _, err := actions.CreateServiceBundle(client.Context(), worker.ID, []int64{*serviceID})
 		if err != nil {
 			b := client.Create(factories.ServiceBundle.For(worker, "worker"), func(sb *models.ServiceBundle) {
 				sb.ListedTotalKES = 0
@@ -1285,7 +1285,7 @@ func TestLinkUpMidConversationServiceChangesAndHistoricalReadability(t *testing.
 	}
 
 	// Open Conversation from a multi-Service Poke (short-time + 1-hour).
-	pokeBundle, _, err := actions.CreateServiceBundleInTx(client.Context(), worker.ID, []int64{shortTime.ID, oneHour.ID})
+	pokeBundle, _, err := actions.CreateServiceBundle(client.Context(), worker.ID, []int64{shortTime.ID, oneHour.ID})
 	if err != nil {
 		t.Fatalf("create poke bundle: %v", err)
 	}

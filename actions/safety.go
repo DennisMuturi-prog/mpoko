@@ -191,27 +191,9 @@ func BlockUser(ctx context.Context, blocker *models.User, targetUserID int64) er
 			})
 		}
 
-		if len(cancelledLinkUps) > 0 {
-			bundleIDs := make([]int64, 0, len(cancelledLinkUps))
-			for _, lu := range cancelledLinkUps {
-				bundleIDs = append(bundleIDs, lu.ServiceBundleID)
-			}
-			bundlesByID, err := LoadServiceBundlesByID(ctx, bundleIDs)
-			if err != nil {
-				return err
-			}
-
-			for _, lu := range cancelledLinkUps {
-				serviceBundle, ok := bundlesByID[lu.ServiceBundleID]
-				if !ok {
-					return fmt.Errorf("service bundle %d not found for cancelled link-up %d", lu.ServiceBundleID, lu.ID)
-				}
-				availability, err := workerAvailabilityFor(ctx, lu.WorkerID)
-				if err != nil {
-					return err
-				}
-				linkUpUpdatedEvents = append(linkUpUpdatedEvents, buildLinkUpUpdatedEvent(lu, serviceBundle, availability, nil))
-			}
+		linkUpUpdatedEvents, err = buildLinkUpUpdatedEvents(ctx, cancelledLinkUps, nil, nil)
+		if err != nil {
+			return err
 		}
 
 		pendingPokes, err := model.Query[models.Poke]().

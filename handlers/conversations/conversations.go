@@ -237,21 +237,13 @@ func Index(r *web.Request) *web.Response {
 			counterpartRole = models.RoleSexWorker
 		}
 
-		var bundle *models.ServiceBundleSummary
-		if row.ServiceBundleID != nil {
-			if loaded, ok := bundlesMap[*row.ServiceBundleID]; ok {
-				copyBundle := loaded
-				bundle = &copyBundle
-			}
-		}
-
 		item := ConversationListItem{
 			ID:                     row.ID,
 			Status:                 row.Status,
 			CounterpartID:          counterpartID,
 			CounterpartDisplayName: counterpartName,
 			CounterpartRole:        counterpartRole,
-			ServiceBundle:          bundle,
+			ServiceBundle:          actions.OptionalServiceBundle(bundlesMap, row.ServiceBundleID),
 			ClosedAt:               row.ClosedAt,
 			UpdatedAt:              row.UpdatedAt,
 		}

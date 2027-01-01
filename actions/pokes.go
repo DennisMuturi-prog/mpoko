@@ -27,7 +27,6 @@ var (
 	ErrPokeNoteTooLong         = errors.New("pokes: note exceeds 200 characters")
 	ErrTargetWorkerNotFound    = errors.New("pokes: target sex worker not found")
 	ErrTargetWorkerUnavailable = errors.New("pokes: target sex worker is not online")
-	ErrInvalidWorkerService    = errors.New("pokes: selected service is not offered by this sex worker")
 	ErrDuplicatePendingPoke    = errors.New("pokes: an active pending poke already exists")
 	ErrOpenConversationExists  = errors.New("pokes: an open conversation already exists")
 	ErrPokeDeclineCooldown     = errors.New("pokes: 24-hour cooldown active after decline")
@@ -255,7 +254,7 @@ func SendPoke(ctx context.Context, enjoyer *models.User, workerUserID int64, ser
 		var serviceBundleID *int64
 		var serviceBundle *models.ServiceBundleSummary
 		if len(serviceIDs) > 0 {
-			bundle, summary, err := CreateServiceBundleInTx(ctx, target.ID, serviceIDs)
+			bundle, summary, err := CreateServiceBundle(ctx, target.ID, serviceIDs)
 			if err != nil {
 				return err
 			}

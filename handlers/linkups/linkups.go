@@ -1,7 +1,6 @@
 package linkups
 
 import (
-	"context"
 	"errors"
 	"net/http"
 
@@ -11,6 +10,7 @@ import (
 
 	"app/actions"
 	"app/models"
+	"app/rules"
 )
 
 type StoreLinkUp struct {
@@ -21,20 +21,7 @@ type StoreLinkUp struct {
 
 func (f *StoreLinkUp) Rules() validation.Rules {
 	return validation.For(f,
-		rule.Field(&f.ServiceIDs, rule.Required, rule.Func(func(_ context.Context, field validation.Field) error {
-			seen := make(map[int64]struct{}, len(f.ServiceIDs))
-			for _, id := range f.ServiceIDs {
-				if id <= 0 {
-					return field.Fail("Please choose active Services offered by this Sex Worker.")
-				}
-				if _, dup := seen[id]; dup {
-					return field.Fail("Each Service can only be selected once.")
-				}
-				seen[id] = struct{}{}
-			}
-
-			return nil
-		})).Label("services"),
+		rule.Field(&f.ServiceIDs, rule.Required, rules.UniqueServiceIDs{}).Label("services"),
 		rule.Field(&f.AgreedRateKES, rule.Required, rule.Min(1)).Label("agreed rate"),
 		rule.Field(&f.MeetingNote, rule.Max(actions.MaxLinkUpMeetingNoteRunes)).Label("arrival note"),
 	)
@@ -67,7 +54,7 @@ func Store(r *web.Request) *web.Response {
 			return web.Invalid("service_ids", "Please select at least one active Service.")
 		case errors.Is(err, actions.ErrDuplicateBundleService):
 			return web.Invalid("service_ids", "Each Service can only be selected once.")
-		case errors.Is(err, actions.ErrInvalidBundleService), errors.Is(err, actions.ErrLinkUpServiceInvalid):
+		case errors.Is(err, actions.ErrInvalidBundleService):
 			return web.Invalid("service_ids", "Please choose active Services offered by this Sex Worker.")
 		case errors.Is(err, actions.ErrLinkUpRateInvalid):
 			return web.Invalid("agreed_rate_kes", "Please enter a positive KES Rate.")

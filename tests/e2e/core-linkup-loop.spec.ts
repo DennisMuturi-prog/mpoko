@@ -75,6 +75,7 @@ test('core Link-Up loop: Verification, Scan, multi-Service Poke, negotiated bund
         // Open Sex Worker profile, check private Gallery image loaded and KES Rates displayed.
         await workerCard.click();
         await expect(enjoyerPage).toHaveURL(/\/workers\/\d+/);
+        const workerProfileUrl = enjoyerPage.url();
         await expect(enjoyerPage.getByRole('heading', { name: new RegExp(workerDisplayName) })).toBeVisible();
         await expect(enjoyerPage.getByText('KES 3,500', { exact: true })).toBeVisible();
         await expect(enjoyerPage.getByText('KES 2,500', { exact: true })).toBeVisible();
@@ -87,9 +88,24 @@ test('core Link-Up loop: Verification, Scan, multi-Service Poke, negotiated bund
             .poll(async () => galleryImg.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0))
             .toBe(true);
 
-        // Select Short Time + Massage directly in Services & Listed KES Rates and verify live calculated total.
-        const profileShortTimeBtn = enjoyerPage.getByRole('button', { name: /Short Time/ });
-        const profileMassageBtn = enjoyerPage.getByRole('button', { name: /Massage/ });
+        // Select Short Time + Massage directly in Services & Listed KES Rates, verify live total, test Clear, then re-select.
+        const profileServicePicker = enjoyerPage.getByRole('group', { name: 'Select Services' });
+        const profileShortTimeBtn = profileServicePicker.getByRole('button', { name: /Short Time/ });
+        const profileMassageBtn = profileServicePicker.getByRole('button', { name: /Massage/ });
+        await profileShortTimeBtn.click();
+        await expect(profileShortTimeBtn).toHaveAttribute('aria-pressed', 'true');
+        await profileMassageBtn.click();
+        await expect(profileMassageBtn).toHaveAttribute('aria-pressed', 'true');
+        await expect(enjoyerPage.getByText('2 Services selected')).toBeVisible();
+        await expect(enjoyerPage.getByText('KES 6,000', { exact: true }).first()).toBeVisible();
+
+        await enjoyerPage.getByRole('button', { name: 'Clear', exact: true }).click();
+        await expect(profileShortTimeBtn).toHaveAttribute('aria-pressed', 'false');
+        await expect(profileMassageBtn).toHaveAttribute('aria-pressed', 'false');
+        await expect(enjoyerPage.getByText('No Services selected', { exact: true })).toBeVisible();
+        await expect(enjoyerPage.getByText('KES 0', { exact: true })).toBeVisible();
+        await expect(enjoyerPage.getByText(/General Poke/)).toBeVisible();
+
         await profileShortTimeBtn.click();
         await expect(profileShortTimeBtn).toHaveAttribute('aria-pressed', 'true');
         await profileMassageBtn.click();
@@ -160,7 +176,15 @@ test('core Link-Up loop: Verification, Scan, multi-Service Poke, negotiated bund
         await expect(enjoyerLinkUpSection).toContainText('KES 6,000');
         await expect(enjoyerPage.locator('#linkup-rate')).toHaveValue('6000');
 
-        // Enter custom negotiated lump-sum rate; toggling another Service recalculates Listed total WITHOUT wiping 5500.
+        // Enter custom negotiated lump-sum rate, verify Reset to listed total snaps back to 6000, then re-enter 5500.
+        await enjoyerPage.fill('#linkup-rate', '5500');
+        const resetRateBtn = enjoyerLinkUpSection.getByRole('button', { name: 'Reset to listed total' });
+        await expect(resetRateBtn).toBeVisible();
+        await resetRateBtn.click();
+        await expect(enjoyerPage.locator('#linkup-rate')).toHaveValue('6000');
+        await expect(resetRateBtn).toHaveCount(0);
+
+        // Re-enter custom negotiated lump-sum rate; toggling another Service recalculates Listed total WITHOUT wiping 5500.
         await enjoyerPage.fill('#linkup-rate', '5500');
         await linkUpOneHourBtn.click();
         await expect(linkUpOneHourBtn).toHaveAttribute('aria-pressed', 'true');
@@ -184,8 +208,23 @@ test('core Link-Up loop: Verification, Scan, multi-Service Poke, negotiated bund
         await expect(workerLinkUpSection).toContainText('KES 5,500');
         await workerLinkUpSection.getByRole('button', { name: 'Confirm Link-Up' }).click();
 
-        await expect(workerPage.getByText('Link-Up confirmed!')).toBeVisible();
-        await expect(enjoyerPage.getByText('Link-Up confirmed!')).toBeVisible();
+        await expect(workerLinkUpSection.getByText(/Link-Up confirmed!/)).toBeVisible();
+        await expect(enjoyerLinkUpSection.getByText(/Link-Up confirmed!/)).toBeVisible();
+
+        // Verify the Worker Profile Service Bundle calculator still works while the Sex Worker is Busy (Poke form unavailable).
+        const busyProfilePage = await enjoyerContext.newPage();
+        try {
+            await busyProfilePage.goto(workerProfileUrl);
+            await expect(busyProfilePage.getByText('Busy', { exact: true })).toBeVisible();
+            await expect(busyProfilePage.getByRole('button', { name: 'Send a Poke' })).toHaveCount(0);
+            const busyPicker = busyProfilePage.getByRole('group', { name: 'Select Services' });
+            await busyPicker.getByRole('button', { name: /Short Time/ }).click();
+            await busyPicker.getByRole('button', { name: /1 Hour/ }).click();
+            await expect(busyProfilePage.getByText('2 Services selected')).toBeVisible();
+            await expect(busyProfilePage.getByText('KES 8,500', { exact: true })).toBeVisible();
+        } finally {
+            await busyProfilePage.close();
+        }
 
         // 6. Sex Enjoyer clicks Share Live Location -> Sex Worker sees Leaflet navigation map, live pin, and Google Maps link LIVE.
         const workerLocationChannelAuth = waitForChannelAuth(workerPage, 'private-link-ups.');

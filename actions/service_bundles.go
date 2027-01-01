@@ -36,9 +36,7 @@ type serviceBundleItemRow struct {
 	ListedRateKES   int    `db:"listed_rate_kes"`
 }
 
-// CreateServiceBundleInTx snapshots a Sex Worker's active Services and listed Rates
-// into an immutable Service Bundle within the transaction carried by ctx.
-func CreateServiceBundleInTx(
+func CreateServiceBundle(
 	ctx context.Context,
 	workerUserID int64,
 	serviceIDs []int64,
@@ -58,37 +56,37 @@ func CreateServiceBundleInTx(
 		seen[id] = struct{}{}
 	}
 
-	rows, err := db.Select[bundleCandidateRow](ctx, `
-		select
-			s.id as service_id,
-			s.name as service_name,
-			ws.rate_kes as listed_rate_kes
-		from worker_services as ws
-		join sex_worker_profiles as swp on swp.id = ws.sex_worker_profile_id
-		join services as s on s.id = ws.service_id
-		where swp.user_id = ?
-			and ws.service_id in (?)
-			and ws.active = true
-			and ws.rate_kes > 0
-			and s.active = true
-		order by s.sort_order asc, s.name asc, s.id asc
-	`, workerUserID, db.In(serviceIDs))
-	if err != nil {
-		return models.ServiceBundle{}, models.ServiceBundleSummary{}, fmt.Errorf("load worker services for bundle: %w", err)
-	}
-	if len(rows) != len(serviceIDs) {
-		return models.ServiceBundle{}, models.ServiceBundleSummary{}, ErrInvalidBundleService
-	}
-
-	listedTotalKES := 0
-	for _, row := range rows {
-		listedTotalKES += row.ListedRateKES
-	}
-
 	var bundle models.ServiceBundle
-	items := make([]models.ServiceBundleItemSummary, 0, len(rows))
+	var items []models.ServiceBundleItemSummary
 
-	err = db.Transaction(ctx, func(ctx context.Context) error {
+	err := db.Transaction(ctx, func(ctx context.Context) error {
+		rows, err := db.Select[bundleCandidateRow](ctx, `
+			select
+				s.id as service_id,
+				s.name as service_name,
+				ws.rate_kes as listed_rate_kes
+			from worker_services as ws
+			join sex_worker_profiles as swp on swp.id = ws.sex_worker_profile_id
+			join services as s on s.id = ws.service_id
+			where swp.user_id = ?
+				and ws.service_id in (?)
+				and ws.active = true
+				and ws.rate_kes > 0
+				and s.active = true
+			order by s.sort_order asc, s.name asc, s.id asc
+		`, workerUserID, db.In(serviceIDs))
+		if err != nil {
+			return fmt.Errorf("load worker services for bundle: %w", err)
+		}
+		if len(rows) != len(serviceIDs) {
+			return ErrInvalidBundleService
+		}
+
+		listedTotalKES := 0
+		for _, row := range rows {
+			listedTotalKES += row.ListedRateKES
+		}
+
 		bundle = models.ServiceBundle{
 			WorkerID:       workerUserID,
 			ListedTotalKES: listedTotalKES,
@@ -97,6 +95,7 @@ func CreateServiceBundleInTx(
 			return fmt.Errorf("create service bundle: %w", err)
 		}
 
+		items = make([]models.ServiceBundleItemSummary, 0, len(rows))
 		for _, row := range rows {
 			item := models.ServiceBundleItem{
 				ServiceBundleID: bundle.ID,
@@ -214,4 +213,17 @@ func LoadServiceBundle(ctx context.Context, bundleID int64) (models.ServiceBundl
 	}
 
 	return summary, nil
+}
+
+func OptionalServiceBundle(bundles map[int64]models.ServiceBundleSummary, bundleID *int64) *models.ServiceBundleSummary {
+	if bundleID == nil {
+		return nil
+	}
+
+	loaded, ok := bundles[*bundleID]
+	if !ok {
+		return nil
+	}
+
+	return &loaded
 }

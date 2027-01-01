@@ -14,12 +14,6 @@ var LinkUp = factory.New(func(_ *factory.Faker) models.LinkUp {
 	}
 }).For(Conversation).For(User.State(SexEnjoyer), "proposer").For(User.State(SexWorker), "worker").For(User.State(SexEnjoyer), "enjoyer").For(ServiceBundle.Has(1, ServiceBundleItem, "items"))
 
-func WithLinkUpServiceBundle(bundle models.ServiceBundle) func(*factory.Faker, *models.LinkUp) {
-	return func(_ *factory.Faker, linkUp *models.LinkUp) {
-		linkUp.ServiceBundleID = bundle.ID
-	}
-}
-
 func ConfirmedLinkUp(fake *factory.Faker, linkUp *models.LinkUp) {
 	now := fake.Now().UTC()
 	linkUp.Status = models.LinkUpConfirmed

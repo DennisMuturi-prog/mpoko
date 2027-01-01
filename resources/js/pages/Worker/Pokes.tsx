@@ -74,7 +74,6 @@ export default function WorkerPokes({ pokes: initialPokes }: Props) {
 
                 const incoming: IncomingPokeItem = {
                     ...payload,
-                    service_bundle: payload.service_bundle,
                     responded_at: null,
                     conversation_id: null,
                 };

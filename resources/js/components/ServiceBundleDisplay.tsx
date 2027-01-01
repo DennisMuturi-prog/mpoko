@@ -8,7 +8,7 @@ export interface ServiceBundleDisplayProps {
     className?: string;
 }
 
-export function formatServiceBundleCompact(bundle: ServiceBundle): string {
+function formatServiceBundleCompact(bundle: ServiceBundle): string {
     const names = bundle.items.map((item) => item.service_name).join(' + ');
     if (names === '') {
         return formatKes(bundle.listed_total_kes);
