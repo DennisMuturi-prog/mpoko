@@ -174,7 +174,7 @@ func TestAdminServiceCatalogManagementAndDeactivationEffects(t *testing.T) {
 
 	// 3. Create a historical Link-Up referencing the seeded "Short Time" Service, then deactivate it.
 	worker, enjoyer, conv, linkUp := createConfirmedLinkUpFixture(t, client, "Zuri", "Kofi")
-	shortTime, err := model.Find[models.Service](client.Context(), linkUp.ServiceID)
+	shortTime, err := factories.FindServiceBySlug(client.Context(), "short-time")
 	if err != nil {
 		t.Fatalf("load link-up service: %v", err)
 	}
@@ -225,14 +225,19 @@ func TestAdminServiceCatalogManagementAndDeactivationEffects(t *testing.T) {
 		AssertUnprocessable().
 		AssertInvalid("services.0.service_id")
 
-	// Historical Link-Up referencing the deactivated service_id still renders cleanly!
+	// Historical Link-Up referencing the deactivated Service still renders its full Service Bundle cleanly!
 	client.ActingAs(&enjoyer).
 		Get(fmt.Sprintf("/conversations/%d", conv.ID)).
 		AssertOK().
 		AssertInertia("Conversations/Show").
+		AssertProp("services", []any{}).
 		AssertProp("linkUps.0.id", linkUp.ID).
-		AssertProp("linkUps.0.service_id", shortTime.ID).
-		AssertProp("linkUps.0.service_name", shortTime.Name)
+		AssertProp("linkUps.0.service_bundle.id", float64(linkUp.ServiceBundleID)).
+		AssertProp("linkUps.0.service_bundle.listed_total_kes", float64(4000)).
+		AssertPropCount("linkUps.0.service_bundle.items", 1).
+		AssertProp("linkUps.0.service_bundle.items.0.service_id", float64(shortTime.ID)).
+		AssertProp("linkUps.0.service_bundle.items.0.service_name", shortTime.Name).
+		AssertProp("linkUps.0.service_bundle.items.0.listed_rate_kes", float64(4000))
 }
 
 func TestAdminReportModerationAndPrivacyBoundaries(t *testing.T) {

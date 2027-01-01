@@ -90,14 +90,14 @@ func TestLinkUpProposalsCounterProposalsDeclineWithdrawAndAuthorization(t *testi
 
 	// Unauthenticated requests redirect to /login.
 	client.Post(fmt.Sprintf("/conversations/%d/link-ups", conv.ID), url.Values{
-		"service_id":      {fmt.Sprint(shortTime.ID)},
+		"service_ids[]":   {fmt.Sprint(shortTime.ID)},
 		"agreed_rate_kes": {"4000"},
 	}).AssertRedirect("/login")
 
 	// Non-participant cannot propose in someone else's Conversation.
 	client.ActingAs(&outsider).
 		PostJSON(fmt.Sprintf("/conversations/%d/link-ups", conv.ID), map[string]any{
-			"service_id":      shortTime.ID,
+			"service_ids":     []int64{shortTime.ID},
 			"agreed_rate_kes": 4000,
 		}).
 		AssertForbidden()
@@ -105,15 +105,15 @@ func TestLinkUpProposalsCounterProposalsDeclineWithdrawAndAuthorization(t *testi
 	// Validation: inactive service, non-positive rate, >500-rune note rejected.
 	client.ActingAs(&enjoyer).
 		PostJSON(fmt.Sprintf("/conversations/%d/link-ups", conv.ID), map[string]any{
-			"service_id":      inactiveSvc.ID,
+			"service_ids":     []int64{inactiveSvc.ID},
 			"agreed_rate_kes": 4000,
 		}).
 		AssertUnprocessable().
-		AssertInvalid("service_id")
+		AssertInvalid("service_ids")
 
 	client.ActingAs(&enjoyer).
 		PostJSON(fmt.Sprintf("/conversations/%d/link-ups", conv.ID), map[string]any{
-			"service_id":      shortTime.ID,
+			"service_ids":     []int64{shortTime.ID},
 			"agreed_rate_kes": 0,
 		}).
 		AssertUnprocessable().
@@ -121,7 +121,7 @@ func TestLinkUpProposalsCounterProposalsDeclineWithdrawAndAuthorization(t *testi
 
 	client.ActingAs(&enjoyer).
 		PostJSON(fmt.Sprintf("/conversations/%d/link-ups", conv.ID), map[string]any{
-			"service_id":      shortTime.ID,
+			"service_ids":     []int64{shortTime.ID},
 			"agreed_rate_kes": 4000,
 			"meeting_note":    strings.Repeat("x", 501),
 		}).
@@ -132,7 +132,7 @@ func TestLinkUpProposalsCounterProposalsDeclineWithdrawAndAuthorization(t *testi
 	exactNote := strings.Repeat("é", 500)
 	client.ActingAs(&enjoyer).
 		Post(fmt.Sprintf("/conversations/%d/link-ups", conv.ID), url.Values{
-			"service_id":      {fmt.Sprint(shortTime.ID)},
+			"service_ids[]":   {fmt.Sprint(shortTime.ID)},
 			"agreed_rate_kes": {"4000"},
 			"meeting_note":    {exactNote},
 		}).
@@ -154,7 +154,12 @@ func TestLinkUpProposalsCounterProposalsDeclineWithdrawAndAuthorization(t *testi
 		return !b.Queued &&
 			e.ID == firstProposal.ID &&
 			e.Status == models.LinkUpProposed &&
-			e.ServiceName == shortTime.Name &&
+			e.ServiceBundle.ID == firstProposal.ServiceBundleID &&
+			e.ServiceBundle.ListedTotalKES == 4000 &&
+			len(e.ServiceBundle.Items) == 1 &&
+			e.ServiceBundle.Items[0].ServiceID == shortTime.ID &&
+			e.ServiceBundle.Items[0].ServiceName == shortTime.Name &&
+			e.ServiceBundle.Items[0].ListedRateKES == 4000 &&
 			e.AgreedRateKES == 4000 &&
 			slices.Contains(b.Channels, broadcast.Private(fmt.Sprintf("conversations.%d", conv.ID))) &&
 			slices.Contains(b.Channels, broadcast.Private(fmt.Sprintf("users.%d", worker.ID))) &&
@@ -191,7 +196,7 @@ func TestLinkUpProposalsCounterProposalsDeclineWithdrawAndAuthorization(t *testi
 	// Counter-proposal by Sex Worker atomically withdraws firstProposal and inserts the new proposal.
 	client.ActingAs(&worker).
 		Post(fmt.Sprintf("/conversations/%d/link-ups", conv.ID), url.Values{
-			"service_id":      {fmt.Sprint(overnight.ID)},
+			"service_ids[]":   {fmt.Sprint(overnight.ID)},
 			"agreed_rate_kes": {"14000"},
 			"meeting_note":    {"Can do overnight for 14k"},
 		}).
@@ -209,9 +214,30 @@ func TestLinkUpProposalsCounterProposalsDeclineWithdrawAndAuthorization(t *testi
 	if err != nil {
 		t.Fatalf("load counter-proposal: %v", err)
 	}
-	if secondProposal.ProposerID != worker.ID || secondProposal.ServiceID != overnight.ID || secondProposal.AgreedRateKES != 14000 {
+	if secondProposal.ProposerID != worker.ID || secondProposal.ServiceBundleID == firstProposal.ServiceBundleID || secondProposal.AgreedRateKES != 14000 {
 		t.Fatalf("unexpected counter-proposal: %+v", secondProposal)
 	}
+
+	// Both the auto-withdrawn proposal and new counter-proposal broadcast with their own Service Bundles.
+	broadcasts.AssertBroadcasted(func(e events.LinkUpUpdated, b broadcasttest.Broadcast) bool {
+		return !b.Queued &&
+			e.ID == firstProposal.ID &&
+			e.Status == models.LinkUpWithdrawn &&
+			e.ServiceBundle.ID == firstProposal.ServiceBundleID &&
+			len(e.ServiceBundle.Items) == 1 &&
+			e.ServiceBundle.Items[0].ServiceID == shortTime.ID &&
+			e.AgreedRateKES == 4000
+	})
+	broadcasts.AssertBroadcasted(func(e events.LinkUpUpdated, b broadcasttest.Broadcast) bool {
+		return !b.Queued &&
+			e.ID == secondProposal.ID &&
+			e.Status == models.LinkUpProposed &&
+			e.ServiceBundle.ID == secondProposal.ServiceBundleID &&
+			e.ServiceBundle.ListedTotalKES == 15000 &&
+			len(e.ServiceBundle.Items) == 1 &&
+			e.ServiceBundle.Items[0].ServiceID == overnight.ID &&
+			e.AgreedRateKES == 14000
+	})
 
 	// Sex Enjoyer declines the counter-proposal.
 	client.ActingAs(&enjoyer).
@@ -226,7 +252,7 @@ func TestLinkUpProposalsCounterProposalsDeclineWithdrawAndAuthorization(t *testi
 	// Sex Enjoyer proposes again, then withdraws their own proposal.
 	client.ActingAs(&enjoyer).
 		Post(fmt.Sprintf("/conversations/%d/link-ups", conv.ID), url.Values{
-			"service_id":      {fmt.Sprint(shortTime.ID)},
+			"service_ids[]":   {fmt.Sprint(shortTime.ID)},
 			"agreed_rate_kes": {"4500"},
 		}).
 		AssertRedirect(fmt.Sprintf("/conversations/%d", conv.ID))
@@ -248,10 +274,18 @@ func TestLinkUpProposalsCounterProposalsDeclineWithdrawAndAuthorization(t *testi
 		t.Fatalf("third proposal status = %q, want withdrawn", thirdProposal.Status)
 	}
 
+	broadcasts.AssertBroadcasted(func(e events.LinkUpUpdated, b broadcasttest.Broadcast) bool {
+		return !b.Queued &&
+			e.ID == thirdProposal.ID &&
+			e.Status == models.LinkUpWithdrawn &&
+			e.ServiceBundle.ID == thirdProposal.ServiceBundleID &&
+			e.AgreedRateKES == 4500
+	})
+
 	// Propose once more, then close Conversation -> proposed Link-Up is atomically withdrawn.
 	client.ActingAs(&enjoyer).
 		Post(fmt.Sprintf("/conversations/%d/link-ups", conv.ID), url.Values{
-			"service_id":      {fmt.Sprint(shortTime.ID)},
+			"service_ids[]":   {fmt.Sprint(shortTime.ID)},
 			"agreed_rate_kes": {"4200"},
 		}).
 		AssertRedirect(fmt.Sprintf("/conversations/%d", conv.ID))
@@ -276,7 +310,7 @@ func TestLinkUpProposalsCounterProposalsDeclineWithdrawAndAuthorization(t *testi
 	// Proposing in a closed Conversation is rejected.
 	client.ActingAs(&enjoyer).
 		PostJSON(fmt.Sprintf("/conversations/%d/link-ups", conv.ID), map[string]any{
-			"service_id":      shortTime.ID,
+			"service_ids":     []int64{shortTime.ID},
 			"agreed_rate_kes": 4200,
 		}).
 		AssertUnprocessable().
@@ -350,21 +384,21 @@ func TestLinkUpConfirmationConcurrencyBusySideEffectsAndPokeExpiryWithoutCooldow
 	// Propose in all three conversations.
 	client.ActingAs(&enjoyer1).
 		Post(fmt.Sprintf("/conversations/%d/link-ups", convA1.ID), url.Values{
-			"service_id":      {fmt.Sprint(shortTime.ID)},
+			"service_ids[]":   {fmt.Sprint(shortTime.ID)},
 			"agreed_rate_kes": {"3500"},
 		}).
 		AssertRedirect(fmt.Sprintf("/conversations/%d", convA1.ID))
 
 	client.ActingAs(&enjoyer2).
 		Post(fmt.Sprintf("/conversations/%d/link-ups", convA2.ID), url.Values{
-			"service_id":      {fmt.Sprint(shortTime.ID)},
+			"service_ids[]":   {fmt.Sprint(shortTime.ID)},
 			"agreed_rate_kes": {"3500"},
 		}).
 		AssertRedirect(fmt.Sprintf("/conversations/%d", convA2.ID))
 
 	client.ActingAs(&enjoyer1).
 		Post(fmt.Sprintf("/conversations/%d/link-ups", convB1.ID), url.Values{
-			"service_id":      {fmt.Sprint(shortTime.ID)},
+			"service_ids[]":   {fmt.Sprint(shortTime.ID)},
 			"agreed_rate_kes": {"4000"},
 		}).
 		AssertRedirect(fmt.Sprintf("/conversations/%d", convB1.ID))
@@ -414,6 +448,11 @@ func TestLinkUpConfirmationConcurrencyBusySideEffectsAndPokeExpiryWithoutCooldow
 		return !b.Queued &&
 			e.ID == linkUpA1.ID &&
 			e.Status == models.LinkUpConfirmed &&
+			e.ServiceBundle.ID == linkUpA1.ServiceBundleID &&
+			e.ServiceBundle.ListedTotalKES == 3500 &&
+			len(e.ServiceBundle.Items) == 1 &&
+			e.ServiceBundle.Items[0].ServiceID == shortTime.ID &&
+			e.AgreedRateKES == 3500 &&
 			e.WorkerAvailability == models.AvailabilityBusy &&
 			e.ConversationGraceClosesAt == nil
 	})
@@ -523,7 +562,7 @@ func TestLinkUpFullLifecycleInvalidTransitionsCloseGuardAndCancellationMetrics(t
 
 	client.ActingAs(&enjoyer).
 		Post(fmt.Sprintf("/conversations/%d/link-ups", conv1.ID), url.Values{
-			"service_id":      {fmt.Sprint(shortTime.ID)},
+			"service_ids[]":   {fmt.Sprint(shortTime.ID)},
 			"agreed_rate_kes": {"5000"},
 			"meeting_note":    {"Apt 4B, ring bell"},
 		}).
@@ -561,7 +600,7 @@ func TestLinkUpFullLifecycleInvalidTransitionsCloseGuardAndCancellationMetrics(t
 	// Cannot propose a second Link-Up while an active Link-Up exists in the Conversation.
 	client.ActingAs(&enjoyer).
 		PostJSON(fmt.Sprintf("/conversations/%d/link-ups", conv1.ID), map[string]any{
-			"service_id":      shortTime.ID,
+			"service_ids":     []int64{shortTime.ID},
 			"agreed_rate_kes": 6000,
 		}).
 		AssertUnprocessable().
@@ -591,6 +630,14 @@ func TestLinkUpFullLifecycleInvalidTransitionsCloseGuardAndCancellationMetrics(t
 	if linkUp1.Status != models.LinkUpEnRoute || linkUp1.EnRouteAt == nil {
 		t.Fatalf("expected linkUp1 en_route, got %+v", linkUp1)
 	}
+	broadcasts.AssertBroadcasted(func(e events.LinkUpUpdated, b broadcasttest.Broadcast) bool {
+		return !b.Queued &&
+			e.ID == linkUp1.ID &&
+			e.Status == models.LinkUpEnRoute &&
+			e.ServiceBundle.ID == linkUp1.ServiceBundleID &&
+			e.ServiceBundle.ListedTotalKES == 5000 &&
+			e.AgreedRateKES == 5000
+	})
 
 	// Simulate active ephemeral location fields before arrival to prove arrival wipes them.
 	lat, lng := -1.2855, 36.8172
@@ -616,6 +663,13 @@ func TestLinkUpFullLifecycleInvalidTransitionsCloseGuardAndCancellationMetrics(t
 	if linkUp1.Status != models.LinkUpArrived || linkUp1.ArrivedAt == nil {
 		t.Fatalf("expected linkUp1 arrived, got %+v", linkUp1)
 	}
+	broadcasts.AssertBroadcasted(func(e events.LinkUpUpdated, b broadcasttest.Broadcast) bool {
+		return !b.Queued &&
+			e.ID == linkUp1.ID &&
+			e.Status == models.LinkUpArrived &&
+			e.ServiceBundle.ID == linkUp1.ServiceBundleID &&
+			e.AgreedRateKES == 5000
+	})
 	if linkUp1.LocationSharingActive || linkUp1.LocationSharingStartedAt != nil ||
 		linkUp1.LiveLat != nil || linkUp1.LiveLng != nil || linkUp1.LiveUpdatedAt != nil ||
 		linkUp1.FallbackPinLat != nil || linkUp1.FallbackPinLng != nil {
@@ -646,6 +700,13 @@ func TestLinkUpFullLifecycleInvalidTransitionsCloseGuardAndCancellationMetrics(t
 	if linkUp1.Status != models.LinkUpCompleted || linkUp1.CompletedAt == nil {
 		t.Fatalf("expected linkUp1 completed, got %+v", linkUp1)
 	}
+	broadcasts.AssertBroadcasted(func(e events.LinkUpUpdated, b broadcasttest.Broadcast) bool {
+		return !b.Queued &&
+			e.ID == linkUp1.ID &&
+			e.Status == models.LinkUpCompleted &&
+			e.ServiceBundle.ID == linkUp1.ServiceBundleID &&
+			e.AgreedRateKES == 5000
+	})
 	if profile.Availability != models.AvailabilityOffline {
 		t.Fatalf("expected worker offline after completion, got %q", profile.Availability)
 	}
@@ -662,7 +723,7 @@ func TestLinkUpFullLifecycleInvalidTransitionsCloseGuardAndCancellationMetrics(t
 	// --- Scenario 2: Enjoyer cancels while Confirmed (before En Route) -> cancelled_while_en_route = false ---
 	client.ActingAs(&worker).
 		Post(fmt.Sprintf("/conversations/%d/link-ups", conv1.ID), url.Values{
-			"service_id":      {fmt.Sprint(shortTime.ID)},
+			"service_ids[]":   {fmt.Sprint(shortTime.ID)},
 			"agreed_rate_kes": {"5000"},
 		}).
 		AssertRedirect(fmt.Sprintf("/conversations/%d", conv1.ID))
@@ -691,7 +752,7 @@ func TestLinkUpFullLifecycleInvalidTransitionsCloseGuardAndCancellationMetrics(t
 	// --- Scenario 3: Worker cancels while En Route -> cancelled_while_en_route = false ---
 	client.ActingAs(&worker).
 		Post(fmt.Sprintf("/conversations/%d/link-ups", conv1.ID), url.Values{
-			"service_id":      {fmt.Sprint(shortTime.ID)},
+			"service_ids[]":   {fmt.Sprint(shortTime.ID)},
 			"agreed_rate_kes": {"5000"},
 		}).
 		AssertRedirect(fmt.Sprintf("/conversations/%d", conv1.ID))
@@ -722,7 +783,7 @@ func TestLinkUpFullLifecycleInvalidTransitionsCloseGuardAndCancellationMetrics(t
 	// --- Scenario 4: Enjoyer cancels while En Route -> cancelled_while_en_route = true + wipes ephemeral location ---
 	client.ActingAs(&worker).
 		Post(fmt.Sprintf("/conversations/%d/link-ups", conv1.ID), url.Values{
-			"service_id":      {fmt.Sprint(shortTime.ID)},
+			"service_ids[]":   {fmt.Sprint(shortTime.ID)},
 			"agreed_rate_kes": {"5000"},
 		}).
 		AssertRedirect(fmt.Sprintf("/conversations/%d", conv1.ID))
@@ -759,6 +820,13 @@ func TestLinkUpFullLifecycleInvalidTransitionsCloseGuardAndCancellationMetrics(t
 	if linkUp4.Status != models.LinkUpCancelled || !linkUp4.CancelledWhileEnRoute || linkUp4.CancelledByID == nil || *linkUp4.CancelledByID != enjoyer.ID {
 		t.Fatalf("en_route cancel by enjoyer should set cancelled_while_en_route=true, got %+v", linkUp4)
 	}
+	broadcasts.AssertBroadcasted(func(e events.LinkUpUpdated, b broadcasttest.Broadcast) bool {
+		return !b.Queued &&
+			e.ID == linkUp4.ID &&
+			e.Status == models.LinkUpCancelled &&
+			e.ServiceBundle.ID == linkUp4.ServiceBundleID &&
+			e.AgreedRateKES == 5000
+	})
 	if linkUp4.LocationSharingActive || linkUp4.LiveLat != nil || linkUp4.LiveLng != nil {
 		t.Fatalf("expected ephemeral location fields cleared on cancel, got %+v", linkUp4)
 	}
@@ -842,14 +910,23 @@ func TestAutoCompleteArrivedLinkUpsAndCloseGraceConversationsJobs(t *testing.T) 
 	arrivedAtDue := start
 	arrivedAtFresh := start.Add(2 * time.Hour)
 
+	bundleDue := client.Create(factories.ServiceBundleFor(workerDue, models.ServiceBundleItem{
+		ServiceID:     shortTime.ID,
+		ListedRateKES: 3500,
+	}))
+	bundleFresh := client.Create(factories.ServiceBundleFor(workerFresh, models.ServiceBundleItem{
+		ServiceID:     shortTime.ID,
+		ListedRateKES: 3500,
+	}))
+
 	linkUpDue := client.Create(
-		factories.LinkUp.For(convDue).For(enjoyerDue, "proposer").For(workerDue, "worker").For(enjoyerDue, "enjoyer").For(shortTime).State(factories.ArrivedLinkUp),
+		factories.LinkUp.For(convDue).For(enjoyerDue, "proposer").For(workerDue, "worker").For(enjoyerDue, "enjoyer").For(bundleDue).State(factories.ArrivedLinkUp),
 		func(l *models.LinkUp) {
 			l.ArrivedAt = &arrivedAtDue
 		},
 	)
 	linkUpFresh := client.Create(
-		factories.LinkUp.For(convFresh).For(enjoyerFresh, "proposer").For(workerFresh, "worker").For(enjoyerFresh, "enjoyer").For(shortTime).State(factories.ArrivedLinkUp),
+		factories.LinkUp.For(convFresh).For(enjoyerFresh, "proposer").For(workerFresh, "worker").For(enjoyerFresh, "enjoyer").For(bundleFresh).State(factories.ArrivedLinkUp),
 		func(l *models.LinkUp) {
 			l.ArrivedAt = &arrivedAtFresh
 		},
@@ -937,4 +1014,378 @@ func TestAutoCompleteArrivedLinkUpsAndCloseGraceConversationsJobs(t *testing.T) 
 			slices.Contains(b.Channels, broadcast.Private(fmt.Sprintf("users.%d", workerDue.ID))) &&
 			slices.Contains(b.Channels, broadcast.Private(fmt.Sprintf("users.%d", enjoyerDue.ID)))
 	})
+}
+
+func TestLinkUpMultiServiceBundleProposalsValidationAndCounterProposalImmutability(t *testing.T) {
+	client, broadcasts := newReverbTestClient(t)
+
+	worker, profile := createSexWorkerFixture(t, client, workerFixtureOptions{
+		displayName: "Sanaa",
+		verified:    true,
+		withCover:   true,
+		rates: map[string]int{
+			"short-time": 3500,
+			"1-hour":     5000,
+			"overnight":  12000,
+		},
+	})
+	enjoyer := client.Create(factories.User.State(factories.SexEnjoyer), func(u *models.User) {
+		u.DisplayName = "Kofi"
+	})
+
+	shortTime, err := factories.FindServiceBySlug(client.Context(), "short-time")
+	if err != nil {
+		t.Fatalf("find short-time: %v", err)
+	}
+	oneHour, err := factories.FindServiceBySlug(client.Context(), "1-hour")
+	if err != nil {
+		t.Fatalf("find 1-hour: %v", err)
+	}
+	overnight, err := factories.FindServiceBySlug(client.Context(), "overnight")
+	if err != nil {
+		t.Fatalf("find overnight: %v", err)
+	}
+	unoffered, err := factories.FindServiceBySlug(client.Context(), "dinner-companion")
+	if err != nil {
+		// Fall back to creating an active catalog Service not offered by this Sex Worker.
+		unoffered = client.Create(factories.Service)
+	}
+	disabledOnProfile := client.Create(factories.Service)
+	client.Create(factories.WorkerService.For(profile).For(disabledOnProfile), func(ws *models.WorkerService) {
+		ws.Active = false
+		ws.RateKES = 6000
+	})
+	inactiveCatalogSvc := client.Create(factories.Service.State(factories.InactiveService))
+
+	conv := openConversationFixture(t, client, worker, enjoyer, &shortTime.ID)
+	poke, err := model.Find[models.Poke](client.Context(), conv.PokeID)
+	if err != nil {
+		t.Fatalf("load poke: %v", err)
+	}
+	if poke.ServiceBundleID == nil {
+		t.Fatal("expected poke to have a service_bundle_id")
+	}
+	pokeBundleID := *poke.ServiceBundleID
+
+	bundlesBeforeValidation, err := model.Query[models.ServiceBundle]().Count(client.Context())
+	if err != nil {
+		t.Fatalf("count service bundles before validation: %v", err)
+	}
+	itemsBeforeValidation, err := model.Query[models.ServiceBundleItem]().Count(client.Context())
+	if err != nil {
+		t.Fatalf("count service bundle items before validation: %v", err)
+	}
+
+	// 1. Validation rejections on "service_ids" leave zero orphan service_bundles rows.
+	client.ActingAs(&enjoyer).
+		PostJSON(fmt.Sprintf("/conversations/%d/link-ups", conv.ID), map[string]any{
+			"agreed_rate_kes": 5000,
+		}).
+		AssertUnprocessable().
+		AssertInvalid("service_ids")
+
+	invalidPayloads := []struct {
+		name       string
+		serviceIDs []int64
+	}{
+		{name: "empty", serviceIDs: []int64{}},
+		{name: "duplicate", serviceIDs: []int64{shortTime.ID, shortTime.ID}},
+		{name: "zero id", serviceIDs: []int64{0}},
+		{name: "negative id", serviceIDs: []int64{-3}},
+		{name: "inactive catalog service", serviceIDs: []int64{inactiveCatalogSvc.ID}},
+		{name: "disabled on worker profile", serviceIDs: []int64{disabledOnProfile.ID}},
+		{name: "unoffered active catalog service", serviceIDs: []int64{unoffered.ID}},
+		{name: "mix of offered and unoffered", serviceIDs: []int64{shortTime.ID, unoffered.ID}},
+	}
+	for _, tc := range invalidPayloads {
+		t.Run(tc.name, func(t *testing.T) {
+			client.ActingAs(&enjoyer).
+				PostJSON(fmt.Sprintf("/conversations/%d/link-ups", conv.ID), map[string]any{
+					"service_ids":     tc.serviceIDs,
+					"agreed_rate_kes": 5000,
+				}).
+				AssertUnprocessable().
+				AssertInvalid("service_ids")
+		})
+	}
+	client.AssertDatabaseCount("service_bundles", int(bundlesBeforeValidation))
+	client.AssertDatabaseCount("service_bundle_items", int(itemsBeforeValidation))
+
+	// 2. Multi-Service Link-Up proposal submitted out of sort order with custom lump-sum agreed_rate_kes != listed_total_kes.
+	client.ActingAs(&enjoyer).
+		PostJSON(fmt.Sprintf("/conversations/%d/link-ups", conv.ID), map[string]any{
+			"service_ids":     []int64{overnight.ID, shortTime.ID, oneHour.ID},
+			"agreed_rate_kes": 18000,
+			"meeting_note":    "Bundle lump sum offer",
+		}).
+		AssertRedirect(fmt.Sprintf("/conversations/%d", conv.ID))
+
+	firstLinkUp, err := model.Query[models.LinkUp]().
+		WhereEq("conversation_id", conv.ID).
+		OrderByDesc("id").
+		First(client.Context())
+	if err != nil {
+		t.Fatalf("load first multi-service link-up: %v", err)
+	}
+	if firstLinkUp.ServiceBundleID == pokeBundleID {
+		t.Fatal("first link-up reused poke service_bundle_id; want a fresh immutable service bundle")
+	}
+
+	wantFirstTotal := 3500 + 5000 + 12000
+	broadcasts.AssertBroadcasted(func(e events.LinkUpUpdated, b broadcasttest.Broadcast) bool {
+		return !b.Queued &&
+			e.ID == firstLinkUp.ID &&
+			e.Status == models.LinkUpProposed &&
+			e.AgreedRateKES == 18000 &&
+			e.ServiceBundle.ID == firstLinkUp.ServiceBundleID &&
+			e.ServiceBundle.ListedTotalKES == wantFirstTotal &&
+			len(e.ServiceBundle.Items) == 3 &&
+			e.ServiceBundle.Items[0].ServiceID == shortTime.ID &&
+			e.ServiceBundle.Items[0].ListedRateKES == 3500 &&
+			e.ServiceBundle.Items[1].ServiceID == oneHour.ID &&
+			e.ServiceBundle.Items[1].ListedRateKES == 5000 &&
+			e.ServiceBundle.Items[2].ServiceID == overnight.ID &&
+			e.ServiceBundle.Items[2].ListedRateKES == 12000
+	})
+
+	client.ActingAs(&enjoyer).
+		Get(fmt.Sprintf("/conversations/%d", conv.ID)).
+		AssertOK().
+		AssertInertia("Conversations/Show").
+		AssertProp("activeOrLatestLinkUp.id", firstLinkUp.ID).
+		AssertProp("activeOrLatestLinkUp.agreed_rate_kes", float64(18000)).
+		AssertProp("activeOrLatestLinkUp.service_bundle.id", float64(firstLinkUp.ServiceBundleID)).
+		AssertProp("activeOrLatestLinkUp.service_bundle.listed_total_kes", float64(wantFirstTotal)).
+		AssertPropCount("activeOrLatestLinkUp.service_bundle.items", 3).
+		AssertProp("activeOrLatestLinkUp.service_bundle.items.0.service_id", float64(shortTime.ID)).
+		AssertProp("activeOrLatestLinkUp.service_bundle.items.1.service_id", float64(oneHour.ID)).
+		AssertProp("activeOrLatestLinkUp.service_bundle.items.2.service_id", float64(overnight.ID))
+
+	// 3. Counter-proposal via auto-withdrawal creates a distinct Service Bundle without mutating Poke's or firstLinkUp's bundle.
+	client.ActingAs(&worker).
+		PostJSON(fmt.Sprintf("/conversations/%d/link-ups", conv.ID), map[string]any{
+			"service_ids":     []int64{oneHour.ID, shortTime.ID},
+			"agreed_rate_kes": 7500,
+			"meeting_note":    "Two services for 7.5k",
+		}).
+		AssertRedirect(fmt.Sprintf("/conversations/%d", conv.ID))
+
+	client.Refresh(&firstLinkUp)
+	if firstLinkUp.Status != models.LinkUpWithdrawn {
+		t.Fatalf("firstLinkUp status = %q, want withdrawn", firstLinkUp.Status)
+	}
+
+	secondLinkUp, err := model.Query[models.LinkUp]().
+		WhereEq("conversation_id", conv.ID).
+		WhereEq("status", models.LinkUpProposed).
+		First(client.Context())
+	if err != nil {
+		t.Fatalf("load second link-up: %v", err)
+	}
+	if secondLinkUp.ServiceBundleID == firstLinkUp.ServiceBundleID || secondLinkUp.ServiceBundleID == pokeBundleID {
+		t.Fatal("counter-proposal must create a distinct Service Bundle")
+	}
+
+	// Auto-withdrawn broadcast carries firstLinkUp's OWN 3-service bundle; new proposal carries 2-service bundle.
+	broadcasts.AssertBroadcasted(func(e events.LinkUpUpdated, b broadcasttest.Broadcast) bool {
+		return !b.Queued &&
+			e.ID == firstLinkUp.ID &&
+			e.Status == models.LinkUpWithdrawn &&
+			e.ServiceBundle.ID == firstLinkUp.ServiceBundleID &&
+			e.ServiceBundle.ListedTotalKES == wantFirstTotal &&
+			len(e.ServiceBundle.Items) == 3 &&
+			e.AgreedRateKES == 18000
+	})
+	broadcasts.AssertBroadcasted(func(e events.LinkUpUpdated, b broadcasttest.Broadcast) bool {
+		return !b.Queued &&
+			e.ID == secondLinkUp.ID &&
+			e.Status == models.LinkUpProposed &&
+			e.ServiceBundle.ID == secondLinkUp.ServiceBundleID &&
+			e.ServiceBundle.ListedTotalKES == 8500 &&
+			len(e.ServiceBundle.Items) == 2 &&
+			e.ServiceBundle.Items[0].ServiceID == shortTime.ID &&
+			e.ServiceBundle.Items[1].ServiceID == oneHour.ID &&
+			e.AgreedRateKES == 7500
+	})
+
+	// 4. Decline secondLinkUp, then counter-propose again -> third Link-Up gets yet another immutable bundle.
+	client.ActingAs(&enjoyer).
+		Post(fmt.Sprintf("/link-ups/%d/decline", secondLinkUp.ID), nil).
+		AssertRedirect(fmt.Sprintf("/conversations/%d", conv.ID))
+
+	client.ActingAs(&enjoyer).
+		PostJSON(fmt.Sprintf("/conversations/%d/link-ups", conv.ID), map[string]any{
+			"service_ids":     []int64{overnight.ID},
+			"agreed_rate_kes": 11500,
+		}).
+		AssertRedirect(fmt.Sprintf("/conversations/%d", conv.ID))
+
+	thirdLinkUp, err := model.Query[models.LinkUp]().
+		WhereEq("conversation_id", conv.ID).
+		WhereEq("status", models.LinkUpProposed).
+		First(client.Context())
+	if err != nil {
+		t.Fatalf("load third link-up: %v", err)
+	}
+	if thirdLinkUp.ServiceBundleID == secondLinkUp.ServiceBundleID || thirdLinkUp.ServiceBundleID == firstLinkUp.ServiceBundleID || thirdLinkUp.ServiceBundleID == pokeBundleID {
+		t.Fatal("third proposal after decline must create a distinct Service Bundle")
+	}
+
+	// Verify Poke's bundle and all three Link-Ups' bundles remain completely intact and unmutated on Conversations/Show.
+	client.ActingAs(&worker).
+		Get(fmt.Sprintf("/conversations/%d", conv.ID)).
+		AssertOK().
+		AssertInertia("Conversations/Show").
+		AssertProp("conversation.poke.service_bundle.id", float64(pokeBundleID)).
+		AssertProp("conversation.poke.service_bundle.listed_total_kes", float64(3500)).
+		AssertPropCount("conversation.poke.service_bundle.items", 1).
+		AssertPropCount("linkUps", 3).
+		AssertProp("linkUps.0.id", thirdLinkUp.ID).
+		AssertProp("linkUps.0.service_bundle.id", float64(thirdLinkUp.ServiceBundleID)).
+		AssertProp("linkUps.0.service_bundle.listed_total_kes", float64(12000)).
+		AssertProp("linkUps.0.agreed_rate_kes", float64(11500)).
+		AssertProp("linkUps.1.id", secondLinkUp.ID).
+		AssertProp("linkUps.1.service_bundle.id", float64(secondLinkUp.ServiceBundleID)).
+		AssertProp("linkUps.1.service_bundle.listed_total_kes", float64(8500)).
+		AssertPropCount("linkUps.1.service_bundle.items", 2).
+		AssertProp("linkUps.2.id", firstLinkUp.ID).
+		AssertProp("linkUps.2.service_bundle.id", float64(firstLinkUp.ServiceBundleID)).
+		AssertProp("linkUps.2.service_bundle.listed_total_kes", float64(wantFirstTotal)).
+		AssertPropCount("linkUps.2.service_bundle.items", 3)
+}
+
+func TestLinkUpMidConversationServiceChangesAndHistoricalReadability(t *testing.T) {
+	client, _ := newReverbTestClient(t)
+
+	worker, profile := createSexWorkerFixture(t, client, workerFixtureOptions{
+		displayName: "Zahara",
+		verified:    true,
+		withCover:   true,
+		rates: map[string]int{
+			"short-time": 3500,
+			"1-hour":     5000,
+			"overnight":  12000,
+		},
+	})
+	enjoyer := client.Create(factories.User.State(factories.SexEnjoyer), func(u *models.User) {
+		u.DisplayName = "Rami"
+	})
+
+	shortTime, err := factories.FindServiceBySlug(client.Context(), "short-time")
+	if err != nil {
+		t.Fatalf("find short-time: %v", err)
+	}
+	oneHour, err := factories.FindServiceBySlug(client.Context(), "1-hour")
+	if err != nil {
+		t.Fatalf("find 1-hour: %v", err)
+	}
+	overnight, err := factories.FindServiceBySlug(client.Context(), "overnight")
+	if err != nil {
+		t.Fatalf("find overnight: %v", err)
+	}
+
+	// Open Conversation from a multi-Service Poke (short-time + 1-hour).
+	pokeBundle, _, err := actions.CreateServiceBundleInTx(client.Context(), worker.ID, []int64{shortTime.ID, oneHour.ID})
+	if err != nil {
+		t.Fatalf("create poke bundle: %v", err)
+	}
+	poke := client.Create(
+		factories.Poke.For(enjoyer, "enjoyer").For(worker, "worker").State(factories.AcceptedPoke, factories.WithServiceBundle(pokeBundle)),
+	)
+	conv := client.Create(
+		factories.Conversation.For(poke).For(worker, "worker").For(enjoyer, "enjoyer"),
+	)
+
+	// Mid-Conversation: Sex Worker raises short-time rate to 4800, disables 1-hour, and keeps overnight at 12000.
+	if _, err := db.Table("worker_services").
+		WhereEq("sex_worker_profile_id", profile.ID).
+		WhereEq("service_id", shortTime.ID).
+		Update(client.Context(), db.Values{"rate_kes": 4800}); err != nil {
+		t.Fatalf("update short-time rate: %v", err)
+	}
+	if _, err := db.Table("worker_services").
+		WhereEq("sex_worker_profile_id", profile.ID).
+		WhereEq("service_id", oneHour.ID).
+		Update(client.Context(), db.Values{"active": false}); err != nil {
+		t.Fatalf("disable 1-hour service: %v", err)
+	}
+
+	// GET /conversations/{id} keeps conversation.poke.service_bundle frozen at original rates/services,
+	// while updating services prop to ONLY currently active worker services at current listed rates.
+	client.ActingAs(&enjoyer).
+		Get(fmt.Sprintf("/conversations/%d", conv.ID)).
+		AssertOK().
+		AssertInertia("Conversations/Show").
+		AssertProp("conversation.poke.service_bundle.id", float64(pokeBundle.ID)).
+		AssertProp("conversation.poke.service_bundle.listed_total_kes", float64(8500)).
+		AssertPropCount("conversation.poke.service_bundle.items", 2).
+		AssertProp("conversation.poke.service_bundle.items.0.service_id", float64(shortTime.ID)).
+		AssertProp("conversation.poke.service_bundle.items.0.listed_rate_kes", float64(3500)).
+		AssertProp("conversation.poke.service_bundle.items.1.service_id", float64(oneHour.ID)).
+		AssertProp("conversation.poke.service_bundle.items.1.listed_rate_kes", float64(5000)).
+		AssertPropCount("services", 2).
+		AssertProp("services.0.id", float64(shortTime.ID)).
+		AssertProp("services.0.listed_rate_kes", float64(4800)).
+		AssertProp("services.1.id", float64(overnight.ID)).
+		AssertProp("services.1.listed_rate_kes", float64(12000))
+
+	// Proposing a Link-Up referencing the now-disabled 1-hour Service is rejected.
+	client.ActingAs(&enjoyer).
+		PostJSON(fmt.Sprintf("/conversations/%d/link-ups", conv.ID), map[string]any{
+			"service_ids":     []int64{shortTime.ID, oneHour.ID},
+			"agreed_rate_kes": 9000,
+		}).
+		AssertUnprocessable().
+		AssertInvalid("service_ids")
+
+	// Proposing with currently active services snapshots the updated 4800 + 12000 = 16800 total.
+	client.ActingAs(&enjoyer).
+		PostJSON(fmt.Sprintf("/conversations/%d/link-ups", conv.ID), map[string]any{
+			"service_ids":     []int64{shortTime.ID, overnight.ID},
+			"agreed_rate_kes": 15000,
+		}).
+		AssertRedirect(fmt.Sprintf("/conversations/%d", conv.ID))
+
+	linkUp, err := model.Query[models.LinkUp]().
+		WhereEq("conversation_id", conv.ID).
+		OrderByDesc("id").
+		First(client.Context())
+	if err != nil {
+		t.Fatalf("load link-up: %v", err)
+	}
+
+	// Now Sex Worker disables ALL services on their profile.
+	if _, err := db.Table("worker_services").
+		WhereEq("sex_worker_profile_id", profile.ID).
+		Update(client.Context(), db.Values{"active": false}); err != nil {
+		t.Fatalf("disable all worker services: %v", err)
+	}
+
+	// GET /conversations/{id} returns empty services [] while keeping Poke & historical Link-Up readable at snapshotted rates.
+	client.ActingAs(&worker).
+		Get(fmt.Sprintf("/conversations/%d", conv.ID)).
+		AssertOK().
+		AssertInertia("Conversations/Show").
+		AssertProp("services", []any{}).
+		AssertProp("conversation.poke.service_bundle.listed_total_kes", float64(8500)).
+		AssertProp("activeOrLatestLinkUp.id", linkUp.ID).
+		AssertProp("activeOrLatestLinkUp.agreed_rate_kes", float64(15000)).
+		AssertProp("activeOrLatestLinkUp.service_bundle.id", float64(linkUp.ServiceBundleID)).
+		AssertProp("activeOrLatestLinkUp.service_bundle.listed_total_kes", float64(16800)).
+		AssertPropCount("activeOrLatestLinkUp.service_bundle.items", 2).
+		AssertProp("activeOrLatestLinkUp.service_bundle.items.0.service_id", float64(shortTime.ID)).
+		AssertProp("activeOrLatestLinkUp.service_bundle.items.0.service_name", shortTime.Name).
+		AssertProp("activeOrLatestLinkUp.service_bundle.items.0.listed_rate_kes", float64(4800)).
+		AssertProp("activeOrLatestLinkUp.service_bundle.items.1.service_id", float64(overnight.ID)).
+		AssertProp("activeOrLatestLinkUp.service_bundle.items.1.service_name", overnight.Name).
+		AssertProp("activeOrLatestLinkUp.service_bundle.items.1.listed_rate_kes", float64(12000))
+
+	// Any further proposal fails cleanly on "service_ids".
+	client.ActingAs(&enjoyer).
+		PostJSON(fmt.Sprintf("/conversations/%d/link-ups", conv.ID), map[string]any{
+			"service_ids":     []int64{shortTime.ID},
+			"agreed_rate_kes": 4800,
+		}).
+		AssertUnprocessable().
+		AssertInvalid("service_ids")
 }

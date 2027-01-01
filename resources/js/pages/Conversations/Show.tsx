@@ -21,6 +21,7 @@ import type {
     LinkUpUpdatedPayload,
     MessageItem,
     MessageSentPayload,
+    ServiceBundle,
     SharedProps,
 } from '@/types/mpoko';
 
@@ -123,26 +124,48 @@ function formatDateTime(iso: string | null): string | null {
     });
 }
 
-function resolveInitialService(
+interface ProposalDraft {
+    serviceIds: number[];
+    listedTotal: number;
+    unavailableServiceNames: string[];
+}
+
+function resolveProposalDraft(
     services: LinkUpServiceOption[],
-    pokeServiceId: number | null,
+    pokeBundle: ServiceBundle | null,
     linkUp: LinkUpItem | null,
-): { serviceId: string; rate: string } {
-    if (linkUp) {
-        return {
-            serviceId: String(linkUp.service_id),
-            rate: String(linkUp.agreed_rate_kes),
-        };
+): ProposalDraft {
+    const activeById = new Map<number, LinkUpServiceOption>(services.map((svc) => [svc.id, svc]));
+    const sourceBundle = linkUp?.service_bundle ?? pokeBundle;
+
+    const selectedSet = new Set<number>();
+    if (sourceBundle) {
+        for (const item of sourceBundle.items) {
+            if (activeById.has(item.service_id)) {
+                selectedSet.add(item.service_id);
+            }
+        }
     }
 
-    const preferred =
-        services.find((svc) => svc.id === pokeServiceId) ??
-        services.find((svc) => svc.listed_rate_kes !== null) ??
-        services[0];
+    const serviceIds = services.filter((svc) => selectedSet.has(svc.id)).map((svc) => svc.id);
+    const listedTotal = serviceIds.reduce((sum, id) => sum + (activeById.get(id)?.listed_rate_kes ?? 0), 0);
+
+    const unavailableById = new Map<number, string>();
+    for (const bundle of [sourceBundle, pokeBundle]) {
+        if (!bundle) {
+            continue;
+        }
+        for (const item of bundle.items) {
+            if (!activeById.has(item.service_id) && !unavailableById.has(item.service_id)) {
+                unavailableById.set(item.service_id, item.service_name);
+            }
+        }
+    }
 
     return {
-        serviceId: preferred ? String(preferred.id) : '',
-        rate: preferred?.listed_rate_kes ? String(preferred.listed_rate_kes) : '',
+        serviceIds,
+        listedTotal,
+        unavailableServiceNames: Array.from(unavailableById.values()),
     };
 }
 
@@ -152,6 +175,7 @@ export default function ConversationsShow({
     activeOrLatestLinkUp: initialLinkUp,
     unratedCompletedLinkUp: initialUnratedCompletedLinkUp,
     activeLinkUpLocation: initialActiveLinkUpLocation,
+    linkUps: initialLinkUps,
     services,
     hasActiveLinkUp: initialHasActiveLinkUp,
     graceClosesAt: initialGraceClosesAt,
@@ -163,6 +187,7 @@ export default function ConversationsShow({
     const [conversation, setConversation] = useState<ConversationDetail>(initialConversation);
     const [messages, setMessages] = useState<MessageItem[]>(initialMessages);
     const [linkUp, setLinkUp] = useState<LinkUpItem | null>(initialLinkUp);
+    const [linkUps, setLinkUps] = useState<LinkUpItem[]>(initialLinkUps);
     const [unratedCompleted, setUnratedCompleted] = useState<LinkUpItem | null>(initialUnratedCompletedLinkUp ?? null);
     const [activeLocation, setActiveLocation] = useState<LinkUpLocationSnapshot | null>(
         initialActiveLinkUpLocation ?? null,
@@ -196,22 +221,23 @@ export default function ConversationsShow({
         setIsWatchingLive(false);
     }, []);
 
-    const initialDefaults = resolveInitialService(
-        services,
-        initialConversation.poke.service_bundle?.items[0]?.service_id ?? null,
-        initialLinkUp,
-    );
+    const initialDraft = resolveProposalDraft(services, initialConversation.poke.service_bundle, initialLinkUp);
+    const [selectedServiceIds, setSelectedServiceIds] = useState<number[]>(initialDraft.serviceIds);
+    const [rateManuallyEdited, setRateManuallyEdited] = useState(false);
 
     const messageForm = useForm<{ body: string }>({ body: '' });
     const proposeForm = useForm<{
-        service_id: string;
+        service_ids: number[];
         agreed_rate_kes: string;
         meeting_note: string;
     }>({
-        service_id: initialDefaults.serviceId,
-        agreed_rate_kes: initialDefaults.rate,
+        service_ids: initialDraft.serviceIds,
+        agreed_rate_kes: initialDraft.listedTotal > 0 ? String(initialDraft.listedTotal) : '',
         meeting_note: '',
     });
+    const proposeFormErrors = proposeForm.errors as Partial<
+        Record<'service_ids' | 'agreed_rate_kes' | 'meeting_note', string>
+    >;
     const ratingForm = useForm<{ score: number; comment: string }>({
         score: 0,
         comment: '',
@@ -229,6 +255,15 @@ export default function ConversationsShow({
     useEffect(() => {
         setLinkUp(initialLinkUp);
     }, [initialLinkUp]);
+
+    useEffect(() => {
+        setLinkUps(initialLinkUps);
+    }, [initialLinkUps]);
+
+    useEffect(() => {
+        const activeIds = new Set(services.map((svc) => svc.id));
+        setSelectedServiceIds((current) => current.filter((id) => activeIds.has(id)));
+    }, [services]);
 
     useEffect(() => {
         setUnratedCompleted(initialUnratedCompletedLinkUp ?? null);
@@ -343,6 +378,21 @@ export default function ConversationsShow({
                     my_rating: item.status === 'completed' ? preservedMyRating : null,
                     can_rate: item.status === 'completed' && preservedMyRating === null,
                 };
+            });
+            setLinkUps((current) => {
+                const existing = current.find((entry) => entry.id === item.id);
+                const preservedMyRating = existing ? existing.my_rating : null;
+                const nextEntry: LinkUpItem = {
+                    ...item,
+                    my_rating: item.status === 'completed' ? preservedMyRating : null,
+                    can_rate: item.status === 'completed' && preservedMyRating === null,
+                };
+
+                if (existing) {
+                    return current.map((entry) => (entry.id === item.id ? nextEntry : entry));
+                }
+
+                return [nextEntry, ...current];
             });
             if (item.status === 'completed') {
                 setUnratedCompleted((current) => {
@@ -576,24 +626,68 @@ export default function ConversationsShow({
         );
     };
 
-    const handleServiceChange = (serviceIdValue: string) => {
-        proposeForm.setData('service_id', serviceIdValue);
-        const selected = services.find((svc) => String(svc.id) === serviceIdValue);
-        if (selected?.listed_rate_kes) {
-            proposeForm.setData('agreed_rate_kes', String(selected.listed_rate_kes));
+    const proposalDraft = resolveProposalDraft(services, conversation.poke.service_bundle, linkUp);
+    const selectedServices = services.filter((svc) => selectedServiceIds.includes(svc.id));
+    const selectedListedTotal = selectedServices.reduce((sum, svc) => sum + svc.listed_rate_kes, 0);
+
+    const handleToggleProposeForm = () => {
+        if (showProposeForm) {
+            setShowProposeForm(false);
+            return;
         }
+
+        const draft = resolveProposalDraft(services, conversation.poke.service_bundle, linkUp);
+        setSelectedServiceIds(draft.serviceIds);
+        setRateManuallyEdited(false);
+        proposeForm.setData({
+            service_ids: draft.serviceIds,
+            agreed_rate_kes: draft.listedTotal > 0 ? String(draft.listedTotal) : '',
+            meeting_note: '',
+        });
+        proposeForm.clearErrors();
+        setShowProposeForm(true);
+    };
+
+    const handleToggleService = (serviceId: number) => {
+        const nextSelectedIds = selectedServiceIds.includes(serviceId)
+            ? selectedServiceIds.filter((id) => id !== serviceId)
+            : [...selectedServiceIds, serviceId];
+        const orderedNextServices = services.filter((svc) => nextSelectedIds.includes(svc.id));
+        const orderedNextIds = orderedNextServices.map((svc) => svc.id);
+        const nextListedTotal = orderedNextServices.reduce((sum, svc) => sum + svc.listed_rate_kes, 0);
+
+        setSelectedServiceIds(orderedNextIds);
+        proposeForm.setData((prev) => ({
+            ...prev,
+            service_ids: orderedNextIds,
+            agreed_rate_kes: rateManuallyEdited
+                ? prev.agreed_rate_kes
+                : nextListedTotal > 0
+                  ? String(nextListedTotal)
+                  : '',
+        }));
+    };
+
+    const handleAgreedRateChange = (value: string) => {
+        setRateManuallyEdited(true);
+        proposeForm.setData('agreed_rate_kes', value);
+    };
+
+    const handleResetAgreedRate = () => {
+        setRateManuallyEdited(false);
+        proposeForm.setData('agreed_rate_kes', selectedListedTotal > 0 ? String(selectedListedTotal) : '');
     };
 
     const handleProposeSubmit = (event: FormEvent) => {
         event.preventDefault();
-        const serviceId = Number(proposeForm.data.service_id);
+        const orderedServiceIds = selectedServices.map((svc) => svc.id);
         const agreedRate = Number(proposeForm.data.agreed_rate_kes);
-        if (!Number.isFinite(serviceId) || serviceId <= 0 || !Number.isFinite(agreedRate) || agreedRate <= 0) {
+        if (orderedServiceIds.length === 0 || !Number.isFinite(agreedRate) || agreedRate <= 0) {
             return;
         }
 
         proposeForm.transform((data) => ({
-            service_id: Number(data.service_id),
+            service_ids: orderedServiceIds,
             agreed_rate_kes: Number(data.agreed_rate_kes),
             meeting_note: data.meeting_note,
         }));
@@ -602,6 +696,7 @@ export default function ConversationsShow({
             preserveScroll: true,
             onSuccess: () => {
                 setShowProposeForm(false);
+                setRateManuallyEdited(false);
                 proposeForm.setData('meeting_note', '');
             },
         });
@@ -943,6 +1038,98 @@ export default function ConversationsShow({
               ? unratedCompleted
               : null;
 
+    const previousLinkUps = linkUps.filter((item) => item.id !== linkUp?.id);
+    const parsedAgreedRate = Number(proposeForm.data.agreed_rate_kes);
+    const showResetRateButton =
+        selectedListedTotal > 0 &&
+        (rateManuallyEdited || !Number.isFinite(parsedAgreedRate) || parsedAgreedRate !== selectedListedTotal);
+
+    const renderRatingPrompt = (target: LinkUpItem, heading: string) => (
+        <form
+            onSubmit={(event) => handleSubmitRating(event, target.id)}
+            className="space-y-3 rounded-xl border border-amber-500/30 bg-zinc-900/80 p-3.5"
+        >
+            <div>
+                <h3 className="text-xs font-semibold tracking-wide text-amber-200 uppercase">{heading}</h3>
+                <p className="mt-0.5 text-xs text-zinc-400">
+                    Share a Rating for {conversation.counterpart.display_name} after your completed Link-Up.
+                </p>
+            </div>
+
+            <div className="space-y-2 rounded-lg border border-zinc-800/80 bg-zinc-950/70 p-2.5">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-medium text-zinc-400">Agreed Rate</span>
+                    <span className="font-semibold text-rose-300">{formatKes(target.agreed_rate_kes)}</span>
+                </div>
+                <ServiceBundleDisplay bundle={target.service_bundle} className="border-zinc-800/60 bg-zinc-900/60" />
+            </div>
+
+            {(ratingFormErrors.rating || pageErrors.rating) && (
+                <div
+                    role="alert"
+                    className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-200"
+                >
+                    {ratingFormErrors.rating ?? pageErrors.rating}
+                </div>
+            )}
+
+            <div className="space-y-1.5">
+                <div className="flex items-center gap-2" role="group" aria-label="Select Rating">
+                    {[1, 2, 3, 4, 5].map((value) => {
+                        const selected = ratingForm.data.score >= value;
+                        return (
+                            <button
+                                key={value}
+                                type="button"
+                                aria-label={`Rate ${value} out of 5`}
+                                aria-pressed={ratingForm.data.score === value}
+                                onClick={() => ratingForm.setData('score', value)}
+                                className={`flex h-9 w-11 items-center justify-center gap-1 rounded-lg border text-xs font-semibold transition ${
+                                    selected
+                                        ? 'border-amber-400 bg-amber-400/20 text-amber-200'
+                                        : 'border-zinc-700 bg-zinc-950 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
+                                }`}
+                            >
+                                <span aria-hidden="true">&#9733;</span>
+                                <span>{value}</span>
+                            </button>
+                        );
+                    })}
+                </div>
+                {ratingFormErrors.score && <p className="text-xs text-rose-300">{ratingFormErrors.score}</p>}
+            </div>
+
+            <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                    <label htmlFor="rating-comment" className="text-xs font-medium text-zinc-300">
+                        Comment (optional)
+                    </label>
+                    <span className="text-[11px] text-zinc-500">{ratingForm.data.comment.length}/500</span>
+                </div>
+                <textarea
+                    id="rating-comment"
+                    rows={2}
+                    maxLength={500}
+                    value={ratingForm.data.comment}
+                    onChange={(e) => ratingForm.setData('comment', e.target.value)}
+                    placeholder="Share a brief note about your Link-Up experience..."
+                    className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400 focus:outline-none"
+                />
+                {ratingFormErrors.comment && <p className="text-xs text-rose-300">{ratingFormErrors.comment}</p>}
+            </div>
+
+            <div className="flex justify-end">
+                <button
+                    type="submit"
+                    disabled={ratingForm.processing || ratingForm.data.score < 1}
+                    className="rounded-lg bg-amber-400 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                    {ratingForm.processing ? 'Submitting...' : 'Submit Rating'}
+                </button>
+            </div>
+        </form>
+    );
+
     return (
         <AppShell title={conversation.counterpart.display_name}>
             <section className="space-y-3 rounded-2xl border border-zinc-800/80 bg-zinc-900/60 p-4">
@@ -1072,14 +1259,14 @@ export default function ConversationsShow({
                     <div>
                         <h2 className="text-xs font-semibold tracking-wide text-zinc-300 uppercase">Link-Up</h2>
                         <p className="text-[11px] text-zinc-500">
-                            Agree on a Service and KES Rate. Payment is settled off-platform.
+                            Agree on a Service Bundle and KES Rate. Payment is settled off-platform.
                         </p>
                     </div>
 
                     {canProposeLinkUp && (
                         <button
                             type="button"
-                            onClick={() => setShowProposeForm((open) => !open)}
+                            onClick={handleToggleProposeForm}
                             className="rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-1.5 text-xs font-semibold text-rose-100 transition hover:bg-rose-500/25"
                         >
                             {showProposeForm
@@ -1095,8 +1282,12 @@ export default function ConversationsShow({
                     <div className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-950/80 p-3.5">
                         <div className="flex flex-wrap items-start justify-between gap-2">
                             <div>
-                                <p className="text-sm font-semibold text-white">{linkUp.service_name}</p>
-                                <p className="text-xs font-medium text-rose-300">{formatKes(linkUp.agreed_rate_kes)}</p>
+                                <p className="text-[11px] font-medium tracking-wide text-zinc-400 uppercase">
+                                    Agreed Rate
+                                </p>
+                                <p className="text-base font-semibold text-rose-300">
+                                    {formatKes(linkUp.agreed_rate_kes)}
+                                </p>
                             </div>
                             <span
                                 className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${linkUpStatusBadge[linkUp.status].className}`}
@@ -1104,6 +1295,11 @@ export default function ConversationsShow({
                                 {linkUpStatusBadge[linkUp.status].label}
                             </span>
                         </div>
+
+                        <ServiceBundleDisplay
+                            bundle={linkUp.service_bundle}
+                            className="border-zinc-800/80 bg-zinc-900/60"
+                        />
 
                         <p className="text-[11px] text-zinc-400">
                             Proposed by {isProposer ? 'You' : conversation.counterpart.display_name}
@@ -1450,277 +1646,262 @@ export default function ConversationsShow({
                             </div>
                         )}
 
-                        {ratingTarget !== null && ratingTarget.id === linkUp.id && (
-                            <form
-                                onSubmit={(event) => handleSubmitRating(event, ratingTarget.id)}
-                                className="space-y-3 rounded-xl border border-amber-500/30 bg-zinc-900/80 p-3.5"
-                            >
-                                <div>
-                                    <h3 className="text-xs font-semibold tracking-wide text-amber-200 uppercase">
-                                        Rate Your Counterpart
-                                    </h3>
-                                    <p className="mt-0.5 text-xs text-zinc-400">
-                                        Share a Rating for {conversation.counterpart.display_name} after your completed
-                                        Link-Up.
-                                    </p>
-                                </div>
-
-                                {(ratingFormErrors.rating || pageErrors.rating) && (
-                                    <div
-                                        role="alert"
-                                        className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-200"
-                                    >
-                                        {ratingFormErrors.rating ?? pageErrors.rating}
-                                    </div>
-                                )}
-
-                                <div className="space-y-1.5">
-                                    <div className="flex items-center gap-2" role="group" aria-label="Select Rating">
-                                        {[1, 2, 3, 4, 5].map((value) => {
-                                            const selected = ratingForm.data.score >= value;
-                                            return (
-                                                <button
-                                                    key={value}
-                                                    type="button"
-                                                    aria-label={`Rate ${value} out of 5`}
-                                                    aria-pressed={ratingForm.data.score === value}
-                                                    onClick={() => ratingForm.setData('score', value)}
-                                                    className={`flex h-9 w-11 items-center justify-center gap-1 rounded-lg border text-xs font-semibold transition ${
-                                                        selected
-                                                            ? 'border-amber-400 bg-amber-400/20 text-amber-200'
-                                                            : 'border-zinc-700 bg-zinc-950 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
-                                                    }`}
-                                                >
-                                                    <span aria-hidden="true">&#9733;</span>
-                                                    <span>{value}</span>
-                                                </button>
-                                            );
-                                        })}
-                                    </div>
-                                    {ratingFormErrors.score && (
-                                        <p className="text-xs text-rose-300">{ratingFormErrors.score}</p>
-                                    )}
-                                </div>
-
-                                <div className="space-y-1">
-                                    <div className="flex items-center justify-between">
-                                        <label htmlFor="rating-comment" className="text-xs font-medium text-zinc-300">
-                                            Comment (optional)
-                                        </label>
-                                        <span className="text-[11px] text-zinc-500">
-                                            {ratingForm.data.comment.length}/500
-                                        </span>
-                                    </div>
-                                    <textarea
-                                        id="rating-comment"
-                                        rows={2}
-                                        maxLength={500}
-                                        value={ratingForm.data.comment}
-                                        onChange={(e) => ratingForm.setData('comment', e.target.value)}
-                                        placeholder="Share a brief note about your Link-Up experience..."
-                                        className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400 focus:outline-none"
-                                    />
-                                    {ratingFormErrors.comment && (
-                                        <p className="text-xs text-rose-300">{ratingFormErrors.comment}</p>
-                                    )}
-                                </div>
-
-                                <div className="flex justify-end">
-                                    <button
-                                        type="submit"
-                                        disabled={ratingForm.processing || ratingForm.data.score < 1}
-                                        className="rounded-lg bg-amber-400 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-50"
-                                    >
-                                        {ratingForm.processing ? 'Submitting...' : 'Submit Rating'}
-                                    </button>
-                                </div>
-                            </form>
-                        )}
+                        {ratingTarget !== null &&
+                            ratingTarget.id === linkUp.id &&
+                            renderRatingPrompt(ratingTarget, 'Rate Your Counterpart')}
                     </div>
                 )}
 
-                {ratingTarget !== null && ratingTarget.id !== linkUp?.id && (
-                    <form
-                        onSubmit={(event) => handleSubmitRating(event, ratingTarget.id)}
-                        className="space-y-3 rounded-xl border border-amber-500/30 bg-zinc-900/80 p-3.5"
-                    >
-                        <div>
-                            <h3 className="text-xs font-semibold tracking-wide text-amber-200 uppercase">
-                                Rate Your Completed Link-Up
-                            </h3>
-                            <p className="mt-0.5 text-xs text-zinc-400">
-                                Share a Rating for {conversation.counterpart.display_name} ({ratingTarget.service_name}{' '}
-                                · {formatKes(ratingTarget.agreed_rate_kes)}).
-                            </p>
-                        </div>
-
-                        {(ratingFormErrors.rating || pageErrors.rating) && (
-                            <div
-                                role="alert"
-                                className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-200"
-                            >
-                                {ratingFormErrors.rating ?? pageErrors.rating}
-                            </div>
-                        )}
-
-                        <div className="space-y-1.5">
-                            <div className="flex items-center gap-2" role="group" aria-label="Select Rating">
-                                {[1, 2, 3, 4, 5].map((value) => {
-                                    const selected = ratingForm.data.score >= value;
-                                    return (
-                                        <button
-                                            key={value}
-                                            type="button"
-                                            aria-label={`Rate ${value} out of 5`}
-                                            aria-pressed={ratingForm.data.score === value}
-                                            onClick={() => ratingForm.setData('score', value)}
-                                            className={`flex h-9 w-11 items-center justify-center gap-1 rounded-lg border text-xs font-semibold transition ${
-                                                selected
-                                                    ? 'border-amber-400 bg-amber-400/20 text-amber-200'
-                                                    : 'border-zinc-700 bg-zinc-950 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
-                                            }`}
-                                        >
-                                            <span aria-hidden="true">&#9733;</span>
-                                            <span>{value}</span>
-                                        </button>
-                                    );
-                                })}
-                            </div>
-                            {ratingFormErrors.score && (
-                                <p className="text-xs text-rose-300">{ratingFormErrors.score}</p>
-                            )}
-                        </div>
-
-                        <div className="space-y-1">
-                            <div className="flex items-center justify-between">
-                                <label htmlFor="rating-comment" className="text-xs font-medium text-zinc-300">
-                                    Comment (optional)
-                                </label>
-                                <span className="text-[11px] text-zinc-500">{ratingForm.data.comment.length}/500</span>
-                            </div>
-                            <textarea
-                                id="rating-comment"
-                                rows={2}
-                                maxLength={500}
-                                value={ratingForm.data.comment}
-                                onChange={(e) => ratingForm.setData('comment', e.target.value)}
-                                placeholder="Share a brief note about your Link-Up experience..."
-                                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400 focus:outline-none"
-                            />
-                            {ratingFormErrors.comment && (
-                                <p className="text-xs text-rose-300">{ratingFormErrors.comment}</p>
-                            )}
-                        </div>
-
-                        <div className="flex justify-end">
-                            <button
-                                type="submit"
-                                disabled={ratingForm.processing || ratingForm.data.score < 1}
-                                className="rounded-lg bg-amber-400 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-50"
-                            >
-                                {ratingForm.processing ? 'Submitting...' : 'Submit Rating'}
-                            </button>
-                        </div>
-                    </form>
-                )}
+                {ratingTarget !== null &&
+                    ratingTarget.id !== linkUp?.id &&
+                    renderRatingPrompt(ratingTarget, 'Rate Your Completed Link-Up')}
 
                 {showProposeForm && canProposeLinkUp && (
                     <form
                         onSubmit={handleProposeSubmit}
                         className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-950/90 p-3.5"
                     >
-                        <div className="space-y-1">
-                            <label htmlFor="linkup-service" className="text-xs font-medium text-zinc-300">
-                                Service
-                            </label>
-                            <select
-                                id="linkup-service"
-                                value={proposeForm.data.service_id}
-                                onChange={(e) => handleServiceChange(e.target.value)}
-                                className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-zinc-100 focus:border-rose-500 focus:outline-none"
-                                required
+                        {proposalDraft.unavailableServiceNames.length > 0 && (
+                            <div
+                                role="status"
+                                className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-xs text-amber-100"
                             >
-                                <option value="">Select a Service</option>
-                                {services.map((svc) => (
-                                    <option key={svc.id} value={svc.id}>
-                                        {svc.name}
-                                        {svc.listed_rate_kes ? ` (Listed ${formatKes(svc.listed_rate_kes)})` : ''}
-                                    </option>
-                                ))}
-                            </select>
-                            {proposeForm.errors.service_id && (
-                                <p className="text-xs text-rose-300">{proposeForm.errors.service_id}</p>
-                            )}
-                        </div>
-
-                        <div className="space-y-1">
-                            <label htmlFor="linkup-rate" className="text-xs font-medium text-zinc-300">
-                                Agreed Rate (KES)
-                            </label>
-                            <input
-                                id="linkup-rate"
-                                type="number"
-                                min={1}
-                                step={1}
-                                value={proposeForm.data.agreed_rate_kes}
-                                onChange={(e) => proposeForm.setData('agreed_rate_kes', e.target.value)}
-                                placeholder="e.g. 3500"
-                                className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-rose-500 focus:outline-none"
-                                required
-                            />
-                            {proposeForm.errors.agreed_rate_kes && (
-                                <p className="text-xs text-rose-300">{proposeForm.errors.agreed_rate_kes}</p>
-                            )}
-                        </div>
-
-                        <div className="space-y-1">
-                            <div className="flex items-center justify-between">
-                                <label htmlFor="linkup-note" className="text-xs font-medium text-zinc-300">
-                                    Arrival Note (optional)
-                                </label>
-                                <span className="text-[11px] text-zinc-500">
-                                    {proposeForm.data.meeting_note.length}/500
-                                </span>
+                                Unavailable{' '}
+                                {proposalDraft.unavailableServiceNames.length === 1 ? 'Service' : 'Services'} omitted:{' '}
+                                <span className="font-semibold">
+                                    {proposalDraft.unavailableServiceNames.join(', ')}
+                                </span>{' '}
+                                {proposalDraft.unavailableServiceNames.length === 1 ? 'is' : 'are'} no longer active on
+                                this Sex Worker&apos;s profile and could not be pre-selected.
                             </div>
-                            <textarea
-                                id="linkup-note"
-                                rows={2}
-                                maxLength={500}
-                                value={proposeForm.data.meeting_note}
-                                onChange={(e) => proposeForm.setData('meeting_note', e.target.value)}
-                                placeholder="Gate code, apartment instructions, or timing note..."
-                                className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-rose-500 focus:outline-none"
-                            />
-                            {proposeForm.errors.meeting_note && (
-                                <p className="text-xs text-rose-300">{proposeForm.errors.meeting_note}</p>
-                            )}
-                        </div>
+                        )}
 
-                        <div className="flex items-center justify-end gap-2">
-                            <button
-                                type="button"
-                                onClick={() => setShowProposeForm(false)}
-                                className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:text-white"
-                            >
-                                Cancel
-                            </button>
-                            <button
-                                type="submit"
-                                disabled={
-                                    proposeForm.processing ||
-                                    proposeForm.data.service_id === '' ||
-                                    proposeForm.data.agreed_rate_kes === ''
-                                }
-                                className="rounded-lg bg-rose-500 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-rose-400 disabled:opacity-50"
-                            >
-                                {proposeForm.processing
-                                    ? 'Submitting...'
-                                    : linkUp?.status === 'proposed'
-                                      ? 'Send Counter-Proposal'
-                                      : 'Send Proposal'}
-                            </button>
-                        </div>
+                        {services.length === 0 ? (
+                            <div className="space-y-3">
+                                <div
+                                    role="alert"
+                                    className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-100"
+                                >
+                                    <p className="font-semibold text-rose-200">No active Services available</p>
+                                    <p className="mt-1 leading-5 text-rose-100/90">
+                                        This Sex Worker does not have any active Services listed right now, so a Link-Up
+                                        cannot be proposed until they enable at least one Service.
+                                    </p>
+                                </div>
+                                <div className="flex justify-end">
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowProposeForm(false)}
+                                        className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:text-white"
+                                    >
+                                        Close
+                                    </button>
+                                </div>
+                            </div>
+                        ) : (
+                            <>
+                                <div className="space-y-2">
+                                    <div className="flex items-center justify-between gap-2">
+                                        <span className="text-xs font-medium text-zinc-300">Services</span>
+                                        <span className="text-[11px] text-zinc-400">
+                                            {selectedServices.length === 0
+                                                ? 'Select at least one Service'
+                                                : `${selectedServices.length} ${selectedServices.length === 1 ? 'Service' : 'Services'} selected`}
+                                        </span>
+                                    </div>
+
+                                    <div role="group" aria-label="Select Services" className="space-y-2">
+                                        {services.map((svc) => {
+                                            const isSelected = selectedServiceIds.includes(svc.id);
+
+                                            return (
+                                                <button
+                                                    key={svc.id}
+                                                    type="button"
+                                                    aria-pressed={isSelected}
+                                                    onClick={() => handleToggleService(svc.id)}
+                                                    className={`flex w-full items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-left transition ${
+                                                        isSelected
+                                                            ? 'border-rose-500/60 bg-rose-500/10 ring-1 ring-rose-500/30'
+                                                            : 'border-zinc-800 bg-zinc-900/80 hover:border-zinc-700 hover:bg-zinc-900'
+                                                    }`}
+                                                >
+                                                    <div className="flex min-w-0 items-center gap-2.5">
+                                                        <span
+                                                            aria-hidden="true"
+                                                            className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition ${
+                                                                isSelected
+                                                                    ? 'border-rose-400 bg-rose-500 text-white'
+                                                                    : 'border-zinc-700 bg-zinc-950'
+                                                            }`}
+                                                        >
+                                                            {isSelected && (
+                                                                <svg
+                                                                    viewBox="0 0 12 12"
+                                                                    fill="none"
+                                                                    className="h-3 w-3"
+                                                                    stroke="currentColor"
+                                                                    strokeWidth={2}
+                                                                >
+                                                                    <path
+                                                                        strokeLinecap="round"
+                                                                        strokeLinejoin="round"
+                                                                        d="M2.5 6.25L5 8.75L9.5 3.5"
+                                                                    />
+                                                                </svg>
+                                                            )}
+                                                        </span>
+                                                        <span className="truncate text-xs font-medium text-white">
+                                                            {svc.name}
+                                                        </span>
+                                                    </div>
+                                                    <span className="shrink-0 text-xs font-semibold text-rose-300">
+                                                        {formatKes(svc.listed_rate_kes)}
+                                                    </span>
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+
+                                    {proposeFormErrors.service_ids && (
+                                        <p role="alert" className="text-xs text-rose-300">
+                                            {proposeFormErrors.service_ids}
+                                        </p>
+                                    )}
+                                </div>
+
+                                <div
+                                    aria-live="polite"
+                                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-900/70 px-3 py-2 text-xs"
+                                >
+                                    <span className="font-medium text-zinc-300">Listed total</span>
+                                    <div className="flex items-center gap-2.5">
+                                        <span className="font-semibold text-rose-300">
+                                            {formatKes(selectedListedTotal)}
+                                        </span>
+                                        {showResetRateButton && (
+                                            <button
+                                                type="button"
+                                                onClick={handleResetAgreedRate}
+                                                className="rounded-md border border-zinc-700 bg-zinc-950 px-2 py-0.5 text-[11px] font-medium text-zinc-200 transition hover:border-zinc-600 hover:text-white"
+                                            >
+                                                Reset to listed total
+                                            </button>
+                                        )}
+                                    </div>
+                                </div>
+
+                                <div className="space-y-1">
+                                    <label htmlFor="linkup-rate" className="text-xs font-medium text-zinc-300">
+                                        Agreed Rate (KES)
+                                    </label>
+                                    <input
+                                        id="linkup-rate"
+                                        type="number"
+                                        min={1}
+                                        step={1}
+                                        value={proposeForm.data.agreed_rate_kes}
+                                        onChange={(e) => handleAgreedRateChange(e.target.value)}
+                                        placeholder="e.g. 3500"
+                                        className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-rose-500 focus:outline-none"
+                                        required
+                                    />
+                                    <p className="text-[11px] text-zinc-500">
+                                        {rateManuallyEdited &&
+                                        selectedListedTotal > 0 &&
+                                        Number.isFinite(parsedAgreedRate) &&
+                                        parsedAgreedRate !== selectedListedTotal
+                                            ? `Custom negotiated lump-sum Rate (Listed total: ${formatKes(selectedListedTotal)}).`
+                                            : 'Negotiate a single lump-sum KES Rate for the selected Service Bundle.'}
+                                    </p>
+                                    {proposeFormErrors.agreed_rate_kes && (
+                                        <p className="text-xs text-rose-300">{proposeFormErrors.agreed_rate_kes}</p>
+                                    )}
+                                </div>
+
+                                <div className="space-y-1">
+                                    <div className="flex items-center justify-between">
+                                        <label htmlFor="linkup-note" className="text-xs font-medium text-zinc-300">
+                                            Arrival Note (optional)
+                                        </label>
+                                        <span className="text-[11px] text-zinc-500">
+                                            {proposeForm.data.meeting_note.length}/500
+                                        </span>
+                                    </div>
+                                    <textarea
+                                        id="linkup-note"
+                                        rows={2}
+                                        maxLength={500}
+                                        value={proposeForm.data.meeting_note}
+                                        onChange={(e) => proposeForm.setData('meeting_note', e.target.value)}
+                                        placeholder="Gate code, apartment instructions, or timing note..."
+                                        className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-rose-500 focus:outline-none"
+                                    />
+                                    {proposeFormErrors.meeting_note && (
+                                        <p className="text-xs text-rose-300">{proposeFormErrors.meeting_note}</p>
+                                    )}
+                                </div>
+
+                                <div className="flex items-center justify-end gap-2">
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowProposeForm(false)}
+                                        className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:text-white"
+                                    >
+                                        Cancel
+                                    </button>
+                                    <button
+                                        type="submit"
+                                        disabled={
+                                            proposeForm.processing ||
+                                            selectedServices.length === 0 ||
+                                            proposeForm.data.agreed_rate_kes === '' ||
+                                            !Number.isFinite(parsedAgreedRate) ||
+                                            parsedAgreedRate <= 0
+                                        }
+                                        className="rounded-lg bg-rose-500 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-rose-400 disabled:opacity-50"
+                                    >
+                                        {proposeForm.processing
+                                            ? 'Submitting...'
+                                            : linkUp?.status === 'proposed'
+                                              ? 'Send Counter-Proposal'
+                                              : 'Send Proposal'}
+                                    </button>
+                                </div>
+                            </>
+                        )}
                     </form>
+                )}
+
+                {previousLinkUps.length > 0 && (
+                    <details className="rounded-xl border border-zinc-800/80 bg-zinc-950/60 p-3">
+                        <summary className="cursor-pointer text-xs font-medium text-zinc-300 hover:text-white">
+                            Previous Link-Ups ({previousLinkUps.length})
+                        </summary>
+                        <ul className="mt-3 space-y-2.5">
+                            {previousLinkUps.map((past) => (
+                                <li
+                                    key={past.id}
+                                    className="space-y-2 rounded-lg border border-zinc-800 bg-zinc-900/60 p-2.5"
+                                >
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <span className="text-xs font-semibold text-rose-300">
+                                            Agreed Rate · {formatKes(past.agreed_rate_kes)}
+                                        </span>
+                                        <span
+                                            className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${linkUpStatusBadge[past.status].className}`}
+                                        >
+                                            {linkUpStatusBadge[past.status].label}
+                                        </span>
+                                    </div>
+                                    <ServiceBundleDisplay
+                                        bundle={past.service_bundle}
+                                        className="border-zinc-800/60 bg-zinc-950/70"
+                                    />
+                                </li>
+                            ))}
+                        </ul>
+                    </details>
                 )}
             </section>
 

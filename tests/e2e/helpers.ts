@@ -139,14 +139,23 @@ export async function registerAccount(page: Page, input: RegisterAccountInput): 
     await expect(page).toHaveURL(expectedPath);
 }
 
-export interface WorkerProfileSetupInput {
-    bio: string;
-    serviceName?: string;
+export interface WorkerServiceSetup {
+    name: string;
     rateKes: number;
 }
 
+export interface WorkerProfileSetupInput {
+    bio: string;
+    serviceName?: string;
+    rateKes?: number;
+    services?: WorkerServiceSetup[];
+}
+
 export async function verifyWorkerAndCompleteProfile(page: Page, input: WorkerProfileSetupInput): Promise<void> {
-    const serviceName = input.serviceName ?? 'Short Time';
+    const configuredServices: WorkerServiceSetup[] =
+        input.services && input.services.length > 0
+            ? input.services
+            : [{ name: input.serviceName ?? 'Short Time', rateKes: input.rateKes ?? 3500 }];
 
     // Complete local Fake Verification (18+).
     await page.getByRole('button', { name: 'Start Verification' }).click();
@@ -155,16 +164,21 @@ export async function verifyWorkerAndCompleteProfile(page: Page, input: WorkerPr
     await expect(page).toHaveURL(/\/worker$/);
     await expect(page.getByText('Identity and 18+ Verification passed', { exact: true })).toBeVisible();
 
-    // Complete profile bio, Service + KES Rate, and Scan Cover photo.
+    // Complete profile bio, Services + KES Rates, and Scan Cover photo.
     await page.goto('/worker/profile');
     await page.fill('#bio', input.bio);
     await page.getByRole('button', { name: 'Save Profile' }).click();
     await expect(page.getByRole('status')).toBeVisible();
 
-    const serviceRow = page.locator('label', { hasText: serviceName }).first();
-    await serviceRow.locator('input[type="checkbox"]').check();
-    const rateInput = page.locator('input[id^="service-rate-"]').first();
-    await rateInput.fill(String(input.rateKes));
+    for (const service of configuredServices) {
+        const exactName = new RegExp(`^${service.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
+        const serviceCard = page
+            .locator('form div.rounded-xl')
+            .filter({ has: page.locator('label span', { hasText: exactName }) })
+            .first();
+        await serviceCard.locator('input[type="checkbox"]').check();
+        await serviceCard.locator('input[id^="service-rate-"]').fill(String(service.rateKes));
+    }
     await page.getByRole('button', { name: 'Save Services & Rates' }).click();
     await expect(page.getByRole('status')).toBeVisible();
 

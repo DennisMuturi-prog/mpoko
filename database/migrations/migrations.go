@@ -21,4 +21,5 @@ var All = []db.Migration{
 	{Name: "0002_01_01_000012_create_reports_table", Run: createReportsTable},
 	{Name: "0002_01_01_000013_create_verification_reviews_table", Run: createVerificationReviewsTable},
 	{Name: "0002_01_01_000014_create_service_bundles_and_migrate_pokes", Run: createServiceBundlesAndMigratePokes},
+	{Name: "0002_01_01_000015_add_service_bundle_id_to_link_ups", Run: addServiceBundleIDToLinkUps},
 }

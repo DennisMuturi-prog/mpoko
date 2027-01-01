@@ -1,6 +1,7 @@
 package linkups
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
@@ -13,14 +14,27 @@ import (
 )
 
 type StoreLinkUp struct {
-	ServiceID     int64  `json:"service_id"`
-	AgreedRateKES int    `json:"agreed_rate_kes"`
-	MeetingNote   string `json:"meeting_note"`
+	ServiceIDs    []int64 `json:"service_ids"`
+	AgreedRateKES int     `json:"agreed_rate_kes"`
+	MeetingNote   string  `json:"meeting_note"`
 }
 
 func (f *StoreLinkUp) Rules() validation.Rules {
 	return validation.For(f,
-		rule.Field(&f.ServiceID, rule.Required, rule.Min(1)).Label("service"),
+		rule.Field(&f.ServiceIDs, rule.Required, rule.Func(func(_ context.Context, field validation.Field) error {
+			seen := make(map[int64]struct{}, len(f.ServiceIDs))
+			for _, id := range f.ServiceIDs {
+				if id <= 0 {
+					return field.Fail("Please choose active Services offered by this Sex Worker.")
+				}
+				if _, dup := seen[id]; dup {
+					return field.Fail("Each Service can only be selected once.")
+				}
+				seen[id] = struct{}{}
+			}
+
+			return nil
+		})).Label("services"),
 		rule.Field(&f.AgreedRateKES, rule.Required, rule.Min(1)).Label("agreed rate"),
 		rule.Field(&f.MeetingNote, rule.Max(actions.MaxLinkUpMeetingNoteRunes)).Label("arrival note"),
 	)
@@ -38,7 +52,7 @@ func Store(r *web.Request) *web.Response {
 	}
 
 	user := models.CurrentUser(r)
-	linkUp, err := actions.ProposeLinkUp(r, user, convID, form.ServiceID, form.AgreedRateKES, form.MeetingNote)
+	linkUp, err := actions.ProposeLinkUp(r, user, convID, form.ServiceIDs, form.AgreedRateKES, form.MeetingNote)
 	if err != nil {
 		switch {
 		case errors.Is(err, actions.ErrConversationNotFound):
@@ -49,8 +63,12 @@ func Store(r *web.Request) *web.Response {
 			return web.Invalid("link_up", "This Conversation is closed and cannot accept new Link-Up proposals.")
 		case errors.Is(err, actions.ErrConversationHasActiveLinkUp):
 			return web.Invalid("link_up", "This Conversation already has an active Link-Up.")
-		case errors.Is(err, actions.ErrLinkUpServiceInvalid):
-			return web.Invalid("service_id", "Please choose an active Service.")
+		case errors.Is(err, actions.ErrEmptyServiceBundle):
+			return web.Invalid("service_ids", "Please select at least one active Service.")
+		case errors.Is(err, actions.ErrDuplicateBundleService):
+			return web.Invalid("service_ids", "Each Service can only be selected once.")
+		case errors.Is(err, actions.ErrInvalidBundleService), errors.Is(err, actions.ErrLinkUpServiceInvalid):
+			return web.Invalid("service_ids", "Please choose active Services offered by this Sex Worker.")
 		case errors.Is(err, actions.ErrLinkUpRateInvalid):
 			return web.Invalid("agreed_rate_kes", "Please enter a positive KES Rate.")
 		case errors.Is(err, actions.ErrLinkUpMeetingNoteTooLong):

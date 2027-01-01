@@ -33,7 +33,7 @@ type LinkUp struct {
 	ProposerID               int64        `json:"proposer_id"`
 	WorkerID                 int64        `json:"worker_id"`
 	EnjoyerID                int64        `json:"enjoyer_id"`
-	ServiceID                int64        `json:"service_id"`
+	ServiceBundleID          int64        `json:"service_bundle_id"`
 	AgreedRateKES            int          `json:"agreed_rate_kes" db:"agreed_rate_kes"`
 	MeetingNote              string       `json:"meeting_note" db:",default"`
 	Status                   LinkUpStatus `json:"status" db:",default"`
@@ -54,12 +54,12 @@ type LinkUp struct {
 	CreatedAt                time.Time    `json:"created_at"`
 	UpdatedAt                time.Time    `json:"updated_at"`
 
-	Conversation *Conversation `json:"conversation,omitzero" model:"belongs_to"`
-	Proposer     *User         `json:"proposer,omitzero" model:"belongs_to"`
-	Worker       *User         `json:"worker,omitzero" model:"belongs_to"`
-	Enjoyer      *User         `json:"enjoyer,omitzero" model:"belongs_to"`
-	Service      *Service      `json:"service,omitzero" model:"belongs_to"`
-	CancelledBy  *User         `json:"cancelled_by,omitzero" model:"belongs_to"`
+	Conversation  *Conversation  `json:"conversation,omitzero" model:"belongs_to"`
+	Proposer      *User          `json:"proposer,omitzero" model:"belongs_to"`
+	Worker        *User          `json:"worker,omitzero" model:"belongs_to"`
+	Enjoyer       *User          `json:"enjoyer,omitzero" model:"belongs_to"`
+	ServiceBundle *ServiceBundle `json:"service_bundle,omitzero" model:"belongs_to"`
+	CancelledBy   *User          `json:"cancelled_by,omitzero" model:"belongs_to"`
 }
 
 func (l LinkUp) IsActive() bool {

@@ -89,7 +89,7 @@ func ProposeLinkUp(
 	ctx context.Context,
 	proposer *models.User,
 	conversationID int64,
-	serviceID int64,
+	serviceIDs []int64,
 	agreedRateKES int,
 	meetingNote string,
 ) (models.LinkUp, error) {
@@ -105,22 +105,11 @@ func ProposeLinkUp(
 		return models.LinkUp{}, ErrLinkUpMeetingNoteTooLong
 	}
 
-	svc, err := model.Find[models.Service](ctx, serviceID)
-	if err != nil {
-		if db.IsNotFound(err) {
-			return models.LinkUp{}, ErrLinkUpServiceInvalid
-		}
-
-		return models.LinkUp{}, fmt.Errorf("load service: %w", err)
-	}
-	if !svc.Active {
-		return models.LinkUp{}, ErrLinkUpServiceInvalid
-	}
-
 	var created models.LinkUp
 	var evt events.LinkUpUpdated
+	var withdrawnEvents []events.LinkUpUpdated
 
-	err = db.Transaction(ctx, func(ctx context.Context) error {
+	err := db.Transaction(ctx, func(ctx context.Context) error {
 		conv, err := model.Find[models.Conversation](ctx, conversationID)
 		if err != nil {
 			if db.IsNotFound(err) {
@@ -152,26 +141,39 @@ func ProposeLinkUp(
 			return ErrConversationHasActiveLinkUp
 		}
 
+		bundle, bundleSummary, err := CreateServiceBundleInTx(ctx, conv.WorkerID, serviceIDs)
+		if err != nil {
+			return err
+		}
+
 		now := date.Now(ctx).UTC()
-		if _, err := db.Table("link_ups").
+		priorProposed, err := model.Query[models.LinkUp]().
 			WhereEq("conversation_id", conv.ID).
 			WhereEq("status", models.LinkUpProposed).
-			Update(ctx, db.Values{
+			OrderBy("id").
+			Get(ctx)
+		if err != nil {
+			return fmt.Errorf("load prior proposed link-up: %w", err)
+		}
+
+		for i := range priorProposed {
+			if err := model.Update(ctx, &priorProposed[i], db.Values{
 				"status":     models.LinkUpWithdrawn,
 				"updated_at": now,
 			}); err != nil {
-			return fmt.Errorf("withdraw prior proposed link-up: %w", err)
+				return fmt.Errorf("withdraw prior proposed link-up: %w", err)
+			}
 		}
 
 		created = models.LinkUp{
-			ConversationID: conv.ID,
-			ProposerID:     proposer.ID,
-			WorkerID:       conv.WorkerID,
-			EnjoyerID:      conv.EnjoyerID,
-			ServiceID:      svc.ID,
-			AgreedRateKES:  agreedRateKES,
-			MeetingNote:    trimmedNote,
-			Status:         models.LinkUpProposed,
+			ConversationID:  conv.ID,
+			ProposerID:      proposer.ID,
+			WorkerID:        conv.WorkerID,
+			EnjoyerID:       conv.EnjoyerID,
+			ServiceBundleID: bundle.ID,
+			AgreedRateKES:   agreedRateKES,
+			MeetingNote:     trimmedNote,
+			Status:          models.LinkUpProposed,
 		}
 		if err := model.Create(ctx, &created); err != nil {
 			return fmt.Errorf("create proposed link-up: %w", err)
@@ -188,12 +190,38 @@ func ProposeLinkUp(
 			return err
 		}
 
-		evt = buildLinkUpUpdatedEvent(created, svc.Name, workerAvailability, conv.GraceClosesAt)
+		if len(priorProposed) > 0 {
+			priorBundleIDs := make([]int64, 0, len(priorProposed))
+			for _, prior := range priorProposed {
+				priorBundleIDs = append(priorBundleIDs, prior.ServiceBundleID)
+			}
+			priorBundles, err := LoadServiceBundlesByID(ctx, priorBundleIDs)
+			if err != nil {
+				return err
+			}
+
+			withdrawnEvents = make([]events.LinkUpUpdated, 0, len(priorProposed))
+			for _, prior := range priorProposed {
+				priorBundle, ok := priorBundles[prior.ServiceBundleID]
+				if !ok {
+					return fmt.Errorf("service bundle %d not found for withdrawn link-up %d", prior.ServiceBundleID, prior.ID)
+				}
+				withdrawnEvents = append(withdrawnEvents, buildLinkUpUpdatedEvent(prior, priorBundle, workerAvailability, conv.GraceClosesAt))
+			}
+		}
+
+		evt = buildLinkUpUpdatedEvent(created, bundleSummary, workerAvailability, conv.GraceClosesAt)
 
 		return nil
 	})
 	if err != nil {
 		return models.LinkUp{}, err
+	}
+
+	for _, withdrawnEvt := range withdrawnEvents {
+		if err := event.Dispatch(ctx, withdrawnEvt); err != nil {
+			return created, fmt.Errorf("dispatch auto-withdrawn link-up event: %w", err)
+		}
 	}
 
 	if err := event.Dispatch(ctx, evt); err != nil {
@@ -434,12 +462,12 @@ func ConfirmLinkUp(ctx context.Context, actor *models.User, linkUpID int64) (mod
 			}
 		}
 
-		serviceName, err := serviceNameFor(ctx, linkUp.ServiceID)
+		serviceBundle, err := LoadServiceBundle(ctx, linkUp.ServiceBundleID)
 		if err != nil {
 			return err
 		}
 
-		linkUpEvt = buildLinkUpUpdatedEvent(linkUp, serviceName, models.AvailabilityBusy, nil)
+		linkUpEvt = buildLinkUpUpdatedEvent(linkUp, serviceBundle, models.AvailabilityBusy, nil)
 
 		return nil
 	})
@@ -682,12 +710,12 @@ func CancelLinkUp(ctx context.Context, actor *models.User, linkUpID int64) (mode
 			return fmt.Errorf("set conversation grace window on cancellation: %w", err)
 		}
 
-		serviceName, err := serviceNameFor(ctx, linkUp.ServiceID)
+		serviceBundle, err := LoadServiceBundle(ctx, linkUp.ServiceBundleID)
 		if err != nil {
 			return err
 		}
 
-		evt = buildLinkUpUpdatedEvent(linkUp, serviceName, models.AvailabilityOffline, &graceClosesAt)
+		evt = buildLinkUpUpdatedEvent(linkUp, serviceBundle, models.AvailabilityOffline, &graceClosesAt)
 
 		return nil
 	})
@@ -871,12 +899,12 @@ func completeLinkUpInTx(ctx context.Context, linkUp *models.LinkUp, now time.Tim
 		return events.LinkUpUpdated{}, fmt.Errorf("set conversation grace window on completion: %w", err)
 	}
 
-	serviceName, err := serviceNameFor(ctx, linkUp.ServiceID)
+	serviceBundle, err := LoadServiceBundle(ctx, linkUp.ServiceBundleID)
 	if err != nil {
 		return events.LinkUpUpdated{}, err
 	}
 
-	return buildLinkUpUpdatedEvent(*linkUp, serviceName, models.AvailabilityOffline, &graceClosesAt), nil
+	return buildLinkUpUpdatedEvent(*linkUp, serviceBundle, models.AvailabilityOffline, &graceClosesAt), nil
 }
 
 func releaseWorkerToOfflineInTx(ctx context.Context, workerID int64, now time.Time) error {
@@ -908,7 +936,7 @@ func conversationHasActiveLinkUp(ctx context.Context, conversationID int64) (boo
 }
 
 func loadLinkUpUpdatedEvent(ctx context.Context, linkUp models.LinkUp) (events.LinkUpUpdated, error) {
-	serviceName, err := serviceNameFor(ctx, linkUp.ServiceID)
+	serviceBundle, err := LoadServiceBundle(ctx, linkUp.ServiceBundleID)
 	if err != nil {
 		return events.LinkUpUpdated{}, err
 	}
@@ -923,16 +951,7 @@ func loadLinkUpUpdatedEvent(ctx context.Context, linkUp models.LinkUp) (events.L
 		return events.LinkUpUpdated{}, fmt.Errorf("load conversation for link-up event: %w", err)
 	}
 
-	return buildLinkUpUpdatedEvent(linkUp, serviceName, availability, conv.GraceClosesAt), nil
-}
-
-func serviceNameFor(ctx context.Context, serviceID int64) (string, error) {
-	svc, err := model.Find[models.Service](ctx, serviceID)
-	if err != nil {
-		return "", fmt.Errorf("load service name: %w", err)
-	}
-
-	return svc.Name, nil
+	return buildLinkUpUpdatedEvent(linkUp, serviceBundle, availability, conv.GraceClosesAt), nil
 }
 
 func workerAvailabilityFor(ctx context.Context, workerID int64) (models.WorkerAvailability, error) {
@@ -952,7 +971,7 @@ func workerAvailabilityFor(ctx context.Context, workerID int64) (models.WorkerAv
 
 func buildLinkUpUpdatedEvent(
 	linkUp models.LinkUp,
-	serviceName string,
+	serviceBundle models.ServiceBundleSummary,
 	workerAvailability models.WorkerAvailability,
 	graceClosesAt *time.Time,
 ) events.LinkUpUpdated {
@@ -962,8 +981,7 @@ func buildLinkUpUpdatedEvent(
 		ProposerID:                linkUp.ProposerID,
 		WorkerID:                  linkUp.WorkerID,
 		EnjoyerID:                 linkUp.EnjoyerID,
-		ServiceID:                 linkUp.ServiceID,
-		ServiceName:               serviceName,
+		ServiceBundle:             serviceBundle,
 		AgreedRateKES:             linkUp.AgreedRateKES,
 		MeetingNote:               linkUp.MeetingNote,
 		Status:                    linkUp.Status,

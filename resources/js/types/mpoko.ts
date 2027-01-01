@@ -321,8 +321,7 @@ export interface LinkUpItem {
     proposer_id: number;
     worker_id: number;
     enjoyer_id: number;
-    service_id: number;
-    service_name: string;
+    service_bundle: ServiceBundle;
     agreed_rate_kes: number;
     meeting_note: string;
     status: LinkUpStatus;
@@ -345,7 +344,7 @@ export interface LinkUpServiceOption {
     id: number;
     name: string;
     slug: string;
-    listed_rate_kes: number | null;
+    listed_rate_kes: number;
 }
 
 export interface MessageItem {

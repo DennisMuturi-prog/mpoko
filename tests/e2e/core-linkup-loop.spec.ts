@@ -11,7 +11,7 @@ import {
     waitForChannelAuth,
 } from './helpers';
 
-test('core Link-Up loop: Verification, Scan, live Poke, live Conversation, live location, arrival, and mutual Ratings', async ({
+test('core Link-Up loop: Verification, Scan, multi-Service Poke, negotiated bundled Link-Up, live location, arrival, and mutual Ratings', async ({
     browser,
 }) => {
     const runId = createRunId('core');
@@ -27,7 +27,7 @@ test('core Link-Up loop: Verification, Scan, live Poke, live Conversation, live 
         const workerPage = await workerContext.newPage();
         const enjoyerPage = await enjoyerContext.newPage();
 
-        // 1. Sex Worker registers, completes Fake Verification, sets profile + Service Rate + PNG cover, and goes Online.
+        // 1. Sex Worker registers, completes Fake Verification, lists multiple Services + KES Rates + PNG cover, and goes Online.
         await registerAccount(workerPage, {
             role: 'sex_worker',
             displayName: workerDisplayName,
@@ -35,8 +35,11 @@ test('core Link-Up loop: Verification, Scan, live Poke, live Conversation, live 
         });
         await verifyWorkerAndCompleteProfile(workerPage, {
             bio: 'Friendly outcall companionship around Nairobi.',
-            serviceName: 'Short Time',
-            rateKes: 3500,
+            services: [
+                { name: 'Short Time', rateKes: 3500 },
+                { name: 'Massage', rateKes: 2500 },
+                { name: '1 Hour', rateKes: 5000 },
+            ],
         });
         await goOnlineFromWorkerDashboard(workerPage);
 
@@ -46,7 +49,7 @@ test('core Link-Up loop: Verification, Scan, live Poke, live Conversation, live 
         await workerPokesAuth;
         await expect(workerPage.getByRole('heading', { name: 'Incoming Pokes' })).toBeVisible();
 
-        // 2. Sex Enjoyer registers, runs Scan with nearby GPS, checks fuzzy map + privacy, opens profile, and sends Poke.
+        // 2. Sex Enjoyer registers, runs Scan with nearby GPS, checks fuzzy map + privacy, opens profile, and sends bundled Poke.
         await registerAccount(enjoyerPage, {
             role: 'sex_enjoyer',
             displayName: enjoyerDisplayName,
@@ -69,11 +72,14 @@ test('core Link-Up loop: Verification, Scan, live Poke, live Conversation, live 
         await expect(fuzzyMap).toBeVisible();
         await expect(fuzzyMap.locator('.leaflet-interactive').first()).toBeVisible();
 
-        // Open Sex Worker profile, check private Gallery image loaded and KES Rate displayed.
+        // Open Sex Worker profile, check private Gallery image loaded and KES Rates displayed.
         await workerCard.click();
         await expect(enjoyerPage).toHaveURL(/\/workers\/\d+/);
         await expect(enjoyerPage.getByRole('heading', { name: new RegExp(workerDisplayName) })).toBeVisible();
         await expect(enjoyerPage.getByText('KES 3,500', { exact: true })).toBeVisible();
+        await expect(enjoyerPage.getByText('KES 2,500', { exact: true })).toBeVisible();
+        await expect(enjoyerPage.getByText('KES 5,000', { exact: true })).toBeVisible();
+        await expect(enjoyerPage.locator('#poke-service')).toHaveCount(0);
 
         const galleryImg = enjoyerPage.locator(`img[alt^="${workerDisplayName} Gallery photo"]`).first();
         await expect(galleryImg).toBeVisible();
@@ -81,8 +87,17 @@ test('core Link-Up loop: Verification, Scan, live Poke, live Conversation, live 
             .poll(async () => galleryImg.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0))
             .toBe(true);
 
-        // Send Poke with Service & note (redirects to /pokes with live Pending status).
-        await enjoyerPage.locator('#poke-service').selectOption({ label: 'Short Time (KES 3,500)' });
+        // Select Short Time + Massage directly in Services & Listed KES Rates and verify live calculated total.
+        const profileShortTimeBtn = enjoyerPage.getByRole('button', { name: /Short Time/ });
+        const profileMassageBtn = enjoyerPage.getByRole('button', { name: /Massage/ });
+        await profileShortTimeBtn.click();
+        await expect(profileShortTimeBtn).toHaveAttribute('aria-pressed', 'true');
+        await profileMassageBtn.click();
+        await expect(profileMassageBtn).toHaveAttribute('aria-pressed', 'true');
+        await expect(enjoyerPage.getByText('2 Services selected')).toBeVisible();
+        await expect(enjoyerPage.getByText('KES 6,000', { exact: true }).first()).toBeVisible();
+
+        // Send bundled Poke with note (redirects to /pokes with live Pending status).
         await enjoyerPage.fill('#poke-note', 'Hi, free around Kilimani this evening?');
         const enjoyerPokesAuth = waitForChannelAuth(enjoyerPage, 'private-users.');
         await enjoyerPage.getByRole('button', { name: 'Send a Poke' }).click();
@@ -90,10 +105,16 @@ test('core Link-Up loop: Verification, Scan, live Poke, live Conversation, live 
         await enjoyerPokesAuth;
         const sentPokeItem = enjoyerPage.locator('li', { hasText: workerDisplayName }).first();
         await expect(sentPokeItem.getByText('Pending')).toBeVisible();
+        await expect(sentPokeItem).toContainText('Short Time');
+        await expect(sentPokeItem).toContainText('Massage');
+        await expect(sentPokeItem).toContainText('KES 6,000');
 
-        // 3. Sex Worker receives Poke LIVE via Reverb WebSocket WITHOUT reloading, then accepts.
+        // 3. Sex Worker receives bundled Poke LIVE via Reverb WebSocket WITHOUT reloading, then accepts.
         const incomingPokeItem = workerPage.locator('li', { hasText: enjoyerDisplayName }).first();
         await expect(incomingPokeItem).toBeVisible();
+        await expect(incomingPokeItem).toContainText('Short Time');
+        await expect(incomingPokeItem).toContainText('Massage');
+        await expect(incomingPokeItem).toContainText('KES 6,000');
         await expect(incomingPokeItem).toContainText('Hi, free around Kilimani this evening?');
 
         const workerConvAuth = waitForChannelAuth(workerPage, 'private-conversations.');
@@ -101,7 +122,7 @@ test('core Link-Up loop: Verification, Scan, live Poke, live Conversation, live 
         await expect(workerPage).toHaveURL(/\/conversations\/\d+/);
         await workerConvAuth;
 
-        // 4. Sex Enjoyer sees the Poke accepted LIVE on /pokes, opens the Conversation, and exchanges live messages WITHOUT reload.
+        // 4. Sex Enjoyer sees the Poke accepted LIVE on /pokes, opens the Conversation, checks Poke context, and chats LIVE.
         const openConversationLink = sentPokeItem.getByRole('link', { name: 'Open Conversation' });
         await expect(openConversationLink).toBeVisible();
         const enjoyerConvAuth = waitForChannelAuth(enjoyerPage, 'private-conversations.');
@@ -110,22 +131,58 @@ test('core Link-Up loop: Verification, Scan, live Poke, live Conversation, live 
         await enjoyerConvAuth;
         await expect(enjoyerPage.getByRole('heading', { name: workerDisplayName })).toBeVisible();
 
-        await enjoyerPage.fill('#message-body', 'Hey, are you ready for Short Time at KES 3,500?');
+        const enjoyerPokeBanner = enjoyerPage.locator('div', { hasText: 'Opened from Poke' }).first();
+        await expect(enjoyerPokeBanner).toContainText('Short Time');
+        await expect(enjoyerPokeBanner).toContainText('Massage');
+        await expect(enjoyerPokeBanner).toContainText('KES 6,000');
+
+        await enjoyerPage.fill('#message-body', 'Hey, could we bundle Short Time + Massage for KES 5,500?');
         await enjoyerPage.getByRole('button', { name: 'Send Message' }).click();
-        await expect(workerPage.getByText('Hey, are you ready for Short Time at KES 3,500?')).toBeVisible();
+        await expect(workerPage.getByText('Hey, could we bundle Short Time + Massage for KES 5,500?')).toBeVisible();
 
-        await workerPage.fill('#message-body', 'Yes, ready whenever you confirm the Link-Up.');
+        await workerPage.fill('#message-body', 'Yes, KES 5,500 works — send the Link-Up proposal.');
         await workerPage.getByRole('button', { name: 'Send Message' }).click();
-        await expect(enjoyerPage.getByText('Yes, ready whenever you confirm the Link-Up.')).toBeVisible();
+        await expect(enjoyerPage.getByText('Yes, KES 5,500 works — send the Link-Up proposal.')).toBeVisible();
 
-        // 5. Sex Enjoyer proposes a Link-Up -> Sex Worker sees it LIVE and confirms.
-        await enjoyerPage.getByRole('button', { name: 'Propose a Link-Up' }).click();
-        await enjoyerPage.fill('#linkup-rate', '3500');
+        // 5. Sex Enjoyer opens multi-Service Link-Up proposal form, negotiates custom lump-sum KES 5,500, and submits.
+        const enjoyerLinkUpSection = enjoyerPage.locator('section[aria-label="Link-Up"]');
+        await enjoyerLinkUpSection.getByRole('button', { name: 'Propose a Link-Up' }).click();
+        await expect(enjoyerPage.locator('#linkup-service')).toHaveCount(0);
+
+        const servicePicker = enjoyerLinkUpSection.getByRole('group', { name: 'Select Services' });
+        const linkUpShortTimeBtn = servicePicker.getByRole('button', { name: /Short Time/ });
+        const linkUpMassageBtn = servicePicker.getByRole('button', { name: /Massage/ });
+        const linkUpOneHourBtn = servicePicker.getByRole('button', { name: /1 Hour/ });
+
+        await expect(linkUpShortTimeBtn).toHaveAttribute('aria-pressed', 'true');
+        await expect(linkUpMassageBtn).toHaveAttribute('aria-pressed', 'true');
+        await expect(linkUpOneHourBtn).toHaveAttribute('aria-pressed', 'false');
+        await expect(enjoyerLinkUpSection).toContainText('KES 6,000');
+        await expect(enjoyerPage.locator('#linkup-rate')).toHaveValue('6000');
+
+        // Enter custom negotiated lump-sum rate; toggling another Service recalculates Listed total WITHOUT wiping 5500.
+        await enjoyerPage.fill('#linkup-rate', '5500');
+        await linkUpOneHourBtn.click();
+        await expect(linkUpOneHourBtn).toHaveAttribute('aria-pressed', 'true');
+        await expect(enjoyerLinkUpSection).toContainText('KES 11,000');
+        await expect(enjoyerPage.locator('#linkup-rate')).toHaveValue('5500');
+
+        await linkUpOneHourBtn.click();
+        await expect(linkUpOneHourBtn).toHaveAttribute('aria-pressed', 'false');
+        await expect(enjoyerLinkUpSection).toContainText('KES 6,000');
+        await expect(enjoyerPage.locator('#linkup-rate')).toHaveValue('5500');
+
         await enjoyerPage.fill('#linkup-note', 'Gate B, ring apartment 4B');
-        await enjoyerPage.getByRole('button', { name: 'Send Proposal' }).click();
+        await enjoyerLinkUpSection.getByRole('button', { name: 'Send Proposal' }).click();
 
-        await expect(workerPage.getByText('Gate B, ring apartment 4B')).toBeVisible();
-        await workerPage.getByRole('button', { name: 'Confirm Link-Up' }).click();
+        // Sex Worker receives live LinkUpUpdated with full Service Bundle, Listed total KES 6,000, and Agreed Rate KES 5,500.
+        const workerLinkUpSection = workerPage.locator('section[aria-label="Link-Up"]');
+        await expect(workerLinkUpSection).toContainText('Gate B, ring apartment 4B');
+        await expect(workerLinkUpSection).toContainText('Short Time');
+        await expect(workerLinkUpSection).toContainText('Massage');
+        await expect(workerLinkUpSection).toContainText('KES 6,000');
+        await expect(workerLinkUpSection).toContainText('KES 5,500');
+        await workerLinkUpSection.getByRole('button', { name: 'Confirm Link-Up' }).click();
 
         await expect(workerPage.getByText('Link-Up confirmed!')).toBeVisible();
         await expect(enjoyerPage.getByText('Link-Up confirmed!')).toBeVisible();
@@ -154,19 +211,31 @@ test('core Link-Up loop: Verification, Scan, live Poke, live Conversation, live 
         await expect(enjoyerPage.getByText(/Streaming Live|Sharing Active/)).toHaveCount(0);
         await expect(workerPage.getByText('Arrival recorded.')).toBeVisible();
 
-        // 8. Mark Completed -> BOTH Sex Worker and Sex Enjoyer submit mutual Ratings and see confirmation.
+        // 8. Mark Completed -> Rating prompts render the bundled Services & KES 5,500 -> BOTH submit mutual Ratings.
         await workerPage.getByRole('button', { name: 'Mark Completed' }).click();
         await expect(workerPage.getByText('Link-Up Completed')).toBeVisible();
         await expect(enjoyerPage.getByText('Link-Up Completed')).toBeVisible();
 
-        await workerPage.getByRole('button', { name: 'Rate 5 out of 5' }).click();
-        await workerPage.fill('#rating-comment', 'Respectful and clear communication.');
-        await workerPage.getByRole('button', { name: 'Submit Rating' }).click();
+        const workerRatingForm = workerPage.locator('form', { has: workerPage.locator('#rating-comment') });
+        await expect(workerRatingForm).toContainText('Short Time');
+        await expect(workerRatingForm).toContainText('Massage');
+        await expect(workerRatingForm).toContainText('KES 6,000');
+        await expect(workerRatingForm).toContainText('KES 5,500');
+
+        await workerRatingForm.getByRole('button', { name: 'Rate 5 out of 5' }).click();
+        await workerRatingForm.locator('#rating-comment').fill('Respectful and clear communication.');
+        await workerRatingForm.getByRole('button', { name: 'Submit Rating' }).click();
         await expect(workerPage.getByText('Rating submitted (5/5)')).toBeVisible();
 
-        await enjoyerPage.getByRole('button', { name: 'Rate 5 out of 5' }).click();
-        await enjoyerPage.fill('#rating-comment', 'Punctual and great Link-Up experience.');
-        await enjoyerPage.getByRole('button', { name: 'Submit Rating' }).click();
+        const enjoyerRatingForm = enjoyerPage.locator('form', { has: enjoyerPage.locator('#rating-comment') });
+        await expect(enjoyerRatingForm).toContainText('Short Time');
+        await expect(enjoyerRatingForm).toContainText('Massage');
+        await expect(enjoyerRatingForm).toContainText('KES 6,000');
+        await expect(enjoyerRatingForm).toContainText('KES 5,500');
+
+        await enjoyerRatingForm.getByRole('button', { name: 'Rate 5 out of 5' }).click();
+        await enjoyerRatingForm.locator('#rating-comment').fill('Punctual and great Link-Up experience.');
+        await enjoyerRatingForm.getByRole('button', { name: 'Submit Rating' }).click();
         await expect(enjoyerPage.getByText('Rating submitted (5/5)')).toBeVisible();
     } finally {
         await workerContext.close();

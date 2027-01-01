@@ -33,16 +33,18 @@ func completedLinkUpFixture(
 	t.Helper()
 
 	conv := openConversationFixture(t, client, worker, enjoyer, &serviceID)
+	bundle := client.Create(factories.ServiceBundleFor(worker, models.ServiceBundleItem{
+		ServiceID:     serviceID,
+		ListedRateKES: 4000,
+	}))
 	linkUp := client.Create(
 		factories.LinkUp.
 			For(conv).
 			For(enjoyer, "proposer").
 			For(worker, "worker").
 			For(enjoyer, "enjoyer").
+			For(bundle).
 			State(factories.CompletedLinkUp),
-		func(l *models.LinkUp) {
-			l.ServiceID = serviceID
-		},
 	)
 
 	return conv, linkUp
@@ -77,13 +79,17 @@ func TestMutualRatingsSubmissionAndConversationProps(t *testing.T) {
 		"score": 5,
 	}).AssertUnauthorized()
 
-	// Before rating: both participants see can_rate = true and my_rating = nil.
+	// Before rating: both participants see can_rate = true, my_rating = nil, and populated service_bundle.
 	client.ActingAs(&enjoyer).
 		Get(fmt.Sprintf("/conversations/%d", conv.ID)).
 		AssertOK().
 		AssertInertia("Conversations/Show").
 		AssertProp("activeOrLatestLinkUp.id", linkUp.ID).
 		AssertProp("activeOrLatestLinkUp.status", string(models.LinkUpCompleted)).
+		AssertProp("activeOrLatestLinkUp.service_bundle.id", float64(linkUp.ServiceBundleID)).
+		AssertProp("activeOrLatestLinkUp.service_bundle.listed_total_kes", float64(4000)).
+		AssertProp("activeOrLatestLinkUp.service_bundle.items.0.service_id", float64(shortTime.ID)).
+		AssertProp("activeOrLatestLinkUp.service_bundle.items.0.service_name", shortTime.Name).
 		AssertProp("activeOrLatestLinkUp.can_rate", true).
 		AssertProp("activeOrLatestLinkUp.my_rating", nil)
 
@@ -191,14 +197,18 @@ func TestRatingGuardsStatusesAuthorizationDuplicatesAndValidation(t *testing.T) 
 		tcWorker := client.Create(factories.User.State(factories.SexWorker))
 		tcEnjoyer := client.Create(factories.User.State(factories.SexEnjoyer))
 		conv := openConversationFixture(t, client, tcWorker, tcEnjoyer, &shortTime.ID)
+		bundle := client.Create(factories.ServiceBundleFor(tcWorker, models.ServiceBundleItem{
+			ServiceID:     shortTime.ID,
+			ListedRateKES: 4000,
+		}))
 		linkUp := client.Create(
 			factories.LinkUp.
 				For(conv).
 				For(tcEnjoyer, "proposer").
 				For(tcWorker, "worker").
-				For(tcEnjoyer, "enjoyer"),
+				For(tcEnjoyer, "enjoyer").
+				For(bundle),
 			func(l *models.LinkUp) {
-				l.ServiceID = shortTime.ID
 				l.Status = status
 			},
 		)
@@ -536,7 +546,7 @@ func TestUnratedCompletedLinkUpRemainsRateableAfterNewerDeclinedProposal(t *test
 	// During the 24h grace window, enjoyer proposes a second Link-Up and worker declines it.
 	client.ActingAs(&enjoyer).
 		Post(fmt.Sprintf("/conversations/%d/link-ups", conv.ID), url.Values{
-			"service_id":      {fmt.Sprint(oneHour.ID)},
+			"service_ids[]":   {fmt.Sprint(oneHour.ID)},
 			"agreed_rate_kes": {"7000"},
 		}).
 		AssertRedirect(fmt.Sprintf("/conversations/%d", conv.ID))
@@ -561,8 +571,12 @@ func TestUnratedCompletedLinkUpRemainsRateableAfterNewerDeclinedProposal(t *test
 		AssertInertia("Conversations/Show").
 		AssertProp("activeOrLatestLinkUp.id", secondLinkUp.ID).
 		AssertProp("activeOrLatestLinkUp.status", string(models.LinkUpDeclined)).
+		AssertProp("activeOrLatestLinkUp.service_bundle.id", float64(secondLinkUp.ServiceBundleID)).
+		AssertProp("activeOrLatestLinkUp.service_bundle.items.0.service_id", float64(oneHour.ID)).
 		AssertProp("activeOrLatestLinkUp.can_rate", false).
 		AssertProp("unratedCompletedLinkUp.id", completed.ID).
+		AssertProp("unratedCompletedLinkUp.service_bundle.id", float64(completed.ServiceBundleID)).
+		AssertProp("unratedCompletedLinkUp.service_bundle.items.0.service_id", float64(shortTime.ID)).
 		AssertProp("unratedCompletedLinkUp.can_rate", true)
 
 	// Enjoyer submits their Rating on the completed Link-Up -> unratedCompletedLinkUp clears for Enjoyer

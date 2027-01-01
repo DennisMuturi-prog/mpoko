@@ -47,7 +47,7 @@ func createConfirmedLinkUpFixture(
 
 	client.ActingAs(&enjoyer).
 		Post(fmt.Sprintf("/conversations/%d/link-ups", conv.ID), url.Values{
-			"service_id":      {fmt.Sprint(shortTime.ID)},
+			"service_ids[]":   {fmt.Sprint(shortTime.ID)},
 			"agreed_rate_kes": {"4000"},
 		}).
 		AssertRedirect(fmt.Sprintf("/conversations/%d", conv.ID))
@@ -165,7 +165,7 @@ func TestLinkUpLocationPermissionsChannelAuthLiveUpdatesAndFallbackPin(t *testin
 	// Propose a Link-Up (still proposed — not yet confirmed).
 	client.ActingAs(&enjoyer).
 		Post(fmt.Sprintf("/conversations/%d/link-ups", conv.ID), url.Values{
-			"service_id":      {fmt.Sprint(shortTime.ID)},
+			"service_ids[]":   {fmt.Sprint(shortTime.ID)},
 			"agreed_rate_kes": {"4500"},
 		}).
 		AssertRedirect(fmt.Sprintf("/conversations/%d", conv.ID))

@@ -180,6 +180,9 @@ func TestBlockCascadeCancelsActiveLinkUpPurgesLocationReleasesWorkerBlocksConver
 		return !b.Queued &&
 			e.ID == linkUp.ID &&
 			e.Status == models.LinkUpCancelled &&
+			e.ServiceBundle.ID == linkUp.ServiceBundleID &&
+			e.ServiceBundle.ListedTotalKES == 4000 &&
+			len(e.ServiceBundle.Items) == 1 &&
 			!e.LocationSharingActive &&
 			e.WorkerAvailability == models.AvailabilityOffline &&
 			e.ConversationGraceClosesAt == nil
@@ -225,7 +228,7 @@ func TestBlockCascadeCancelsProposedLinkUp(t *testing.T) {
 
 	client.ActingAs(&enjoyer).
 		Post(fmt.Sprintf("/conversations/%d/link-ups", conv.ID), url.Values{
-			"service_id":      {fmt.Sprint(shortTime.ID)},
+			"service_ids[]":   {fmt.Sprint(shortTime.ID)},
 			"agreed_rate_kes": {"3500"},
 		}).
 		AssertRedirect(fmt.Sprintf("/conversations/%d", conv.ID))
@@ -254,7 +257,13 @@ func TestBlockCascadeCancelsProposedLinkUp(t *testing.T) {
 	}
 
 	broadcasts.AssertBroadcasted(func(e events.LinkUpUpdated, b broadcasttest.Broadcast) bool {
-		return !b.Queued && e.ID == linkUp.ID && e.Status == models.LinkUpCancelled
+		return !b.Queued &&
+			e.ID == linkUp.ID &&
+			e.Status == models.LinkUpCancelled &&
+			e.ServiceBundle.ID == linkUp.ServiceBundleID &&
+			e.ServiceBundle.ListedTotalKES == 3500 &&
+			len(e.ServiceBundle.Items) == 1 &&
+			e.ServiceBundle.Items[0].ServiceID == shortTime.ID
 	})
 	broadcasts.AssertBroadcasted(func(e events.ConversationClosed, b broadcasttest.Broadcast) bool {
 		return !b.Queued && e.ConversationID == conv.ID && e.Status == models.ConversationBlocked
@@ -324,7 +333,7 @@ func TestMutualBlockInvisibilityAcrossAllSurfaces(t *testing.T) {
 			conv := openConversationFixture(t, client, worker, enjoyer, &shortTime.ID)
 			client.ActingAs(&enjoyer).
 				Post(fmt.Sprintf("/conversations/%d/link-ups", conv.ID), url.Values{
-					"service_id":      {fmt.Sprint(shortTime.ID)},
+					"service_ids[]":   {fmt.Sprint(shortTime.ID)},
 					"agreed_rate_kes": {"4000"},
 				}).
 				AssertRedirect(fmt.Sprintf("/conversations/%d", conv.ID))
@@ -427,7 +436,7 @@ func TestMutualBlockInvisibilityAcrossAllSurfaces(t *testing.T) {
 
 				client.ActingAs(actor).
 					PostJSON(fmt.Sprintf("/conversations/%d/link-ups", conv.ID), map[string]any{
-						"service_id":      shortTime.ID,
+						"service_ids":     []int64{shortTime.ID},
 						"agreed_rate_kes": 4000,
 					}).
 					AssertForbidden()
@@ -659,7 +668,11 @@ func TestReportsValidationPersistenceAndAlsoBlockCascade(t *testing.T) {
 		return !b.Queued && e.LinkUpID == linkUp.ID && e.Reason == "blocked"
 	})
 	broadcasts.AssertBroadcasted(func(e events.LinkUpUpdated, b broadcasttest.Broadcast) bool {
-		return !b.Queued && e.ID == linkUp.ID && e.Status == models.LinkUpCancelled
+		return !b.Queued &&
+			e.ID == linkUp.ID &&
+			e.Status == models.LinkUpCancelled &&
+			e.ServiceBundle.ID == linkUp.ServiceBundleID &&
+			len(e.ServiceBundle.Items) == 1
 	})
 	broadcasts.AssertBroadcasted(func(e events.ConversationClosed, b broadcasttest.Broadcast) bool {
 		return !b.Queued && e.ConversationID == conv.ID && e.Status == models.ConversationBlocked

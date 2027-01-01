@@ -74,7 +74,11 @@ test('safety Block interrupts active En Route Link-Up live, stops location shari
         await enjoyerConvAuth;
 
         await enjoyerPage.getByRole('button', { name: 'Propose a Link-Up' }).click();
-        await enjoyerPage.fill('#linkup-rate', '4000');
+        await enjoyerPage
+            .getByRole('group', { name: 'Select Services' })
+            .getByRole('button', { name: /Short Time/ })
+            .click();
+        await expect(enjoyerPage.locator('#linkup-rate')).toHaveValue('4000');
         await enjoyerPage.getByRole('button', { name: 'Send Proposal' }).click();
 
         await workerPage.getByRole('button', { name: 'Confirm Link-Up' }).click();
